@@ -1,4 +1,6 @@
 """Local-first Liquid Glass player and offline video studio."""
+import base64
+import binascii
 import json
 import math
 import os
@@ -13,6 +15,7 @@ from flask import Flask, abort, jsonify, render_template, request, send_from_dir
 
 from analysis import MAX_SECONDS, analyze_file
 from render import FORMATS, Cancelled, render_video
+from settings import GROUPS, BACKGROUND_EFFECTS, normalize_design, system_fonts
 
 app = Flask(__name__)
 app.config.update(MAX_CONTENT_LENGTH=300 * 1024 * 1024,
@@ -21,12 +24,12 @@ app.config.update(MAX_CONTENT_LENGTH=300 * 1024 * 1024,
 LOCK = threading.RLock()
 JOBS = {}
 EFFECTS = ("pulse", "glow", "ripple", "waveform", "spectrum",
-           "coverLight", "shimmer", "coverRipple", "coverMotion")
+           "coverLight", "shimmer", "coverRipple", "coverMotion", *BACKGROUND_EFFECTS)
 COVER_POSITIONS = ("coverTop", "coverCenter", "coverBottom")
 TEXT_POSITIONS = ("original", "above", *COVER_POSITIONS)
 PROGRESS_POSITIONS = ("original", "belowCover", *COVER_POSITIONS)
 WAVEFORM_POSITIONS = ("underTitle", "center", "aboveProgress", *COVER_POSITIONS)
-MEDIA = {"audio.opus": "audio/ogg", "cover.png": "image/png", "analysis.json": "application/json"}
+MEDIA = {"audio.opus": "audio/ogg", "cover.png": "image/png", "background.png": "image/png", "analysis.json": "application/json"}
 
 
 def root():
@@ -116,6 +119,7 @@ def project_info(project_id, path):
             "audio_url": url_for("media", project_id=project_id, name="audio.opus"),
             "cover_url": (url_for("media", project_id=project_id, name="cover.png")
                           if (path / "cover.png").exists() else None),
+            "background_url": (url_for("media", project_id=project_id, name="background.png") if (path / "background.png").exists() else None),
             "analysis_url": (url_for("media", project_id=project_id, name="analysis.json")
                              if (path / "analysis.json").exists() else None)}
 
@@ -181,7 +185,7 @@ def studio(project_id):
     path = project_path(project_id)
     if not (path / "analysis.json").exists():
         abort(404)
-    return render_template("studio.html", project=project_info(project_id, path))
+    return render_template("studio.html", project=project_info(project_id, path), settings_groups=GROUPS, fonts=system_fonts())
 
 
 @app.get("/media/<project_id>/<name>")
@@ -193,23 +197,32 @@ def media(project_id, name):
 
 @app.post("/api/projects/<project_id>/cover")
 def cover(project_id):
+    return replace_image(project_id, "cover")
+
+
+@app.post("/api/projects/<project_id>/background")
+def background(project_id):
+    return replace_image(project_id, "background")
+
+
+def replace_image(project_id, kind):
     path = project_path(project_id)
-    file = request.files.get("cover")
+    file = request.files.get(kind)
     if not file or not file.filename or not (path / "analysis.json").exists():
         return jsonify(error="Choose a cover image."), 400
     with LOCK:
         job = JOBS.get(project_id)
         if job and job["state"] in ("queued", "rendering", "cancelling"):
             return jsonify(error="Wait until export finishes."), 409
-        source = path / "cover-input"
-        dest = path / "cover-new.png"
+        source = path / (kind + "-input")
+        dest = path / (kind + "-new.png")
         try:
             file.save(source)
             if source.stat().st_size > 25 * 1024 * 1024:
                 raise ValueError("Cover images must be under 25 MB.")
             extract_cover(source, dest)
-            dest.replace(path / "cover.png")
-            return jsonify(cover_url=url_for("media", project_id=project_id, name="cover.png", v=time.time_ns()))
+            dest.replace(path / (kind + ".png"))
+            return jsonify({kind + "_url": url_for("media", project_id=project_id, name=kind + ".png", v=time.time_ns())})
         except (ValueError, OSError, subprocess.SubprocessError):
             return jsonify(error="Cannot decode the image. Choose a valid image under 25 MB."), 400
         finally:
@@ -279,11 +292,116 @@ def validate_config(body, metadata):
         ("waveformOpacity", 78, 0, 100),
     ):
         layout[key] = number_setting(raw_layout, key, default, low, high)
+    design, warnings = normalize_design(body.get("design", {}))
     return {"format": format_id, "fps": fps, "start": start, "end": end, "intensity": intensity,
+            "design": design, "warnings": warnings,
             "effects": {k: effects.get(k, False) for k in EFFECTS},
             "effectIntensities": effect_intensities, "layout": layout,
             "title": str(body.get("title", metadata["title"]))[:150],
             "artist": str(body.get("artist", metadata["artist"]))[:150]}
+
+
+def validate_portable(raw):
+    """Style-only documents deliberately do not overwrite media or track metadata."""
+    if not isinstance(raw, dict) or type(raw.get("version")) is not int or raw["version"] != 1:
+        raise ValueError("Unsupported settings file. Expected version 1.")
+    settings = raw.get("settings")
+    if not isinstance(settings, dict):
+        raise ValueError("Invalid settings file.")
+    style = {k: v for k, v in settings.items() if k not in ("title", "artist", "start", "end", "duration")}
+    normalized = validate_config(style, {"duration": 1, "title": "", "artist": ""})
+    warnings = normalized.pop("warnings", [])
+    for key in ("title", "artist", "start", "end"):
+        normalized.pop(key, None)
+    asset = raw.get("background")
+    if asset is not None:
+        prefix = "data:image/png;base64,"
+        if not isinstance(asset, str) or not asset.startswith(prefix) or len(asset) > 16 * 1024 * 1024:
+            raise ValueError("Invalid or oversized background asset.")
+        try:
+            image = base64.b64decode(asset[len(prefix):], validate=True)
+        except (ValueError, binascii.Error):
+            raise ValueError("Invalid background asset.") from None
+        if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Invalid background asset.")
+    track = raw.get("track")
+    if track is not None and not isinstance(track, dict):
+        raise ValueError("Invalid track settings.")
+    return {"version": 1, "settings": normalized, "background": asset,
+            "track": {"title": str(track.get("title", ""))[:150], "artist": str(track.get("artist", ""))[:150]} if track is not None else None,
+            "warnings": warnings}
+
+
+@app.post("/api/settings/validate")
+def validate_settings_document():
+    try:
+        return jsonify(validate_portable(request.get_json(silent=True)))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+
+def presets_path():
+    return root() / "presets.json"
+
+
+def list_presets():
+    path = presets_path()
+    return read_json(path) if path.exists() else []
+
+
+def write_presets(items):
+    path = presets_path()
+    temp = path.with_suffix(".tmp")
+    write_json(temp, items)
+    temp.replace(path)
+
+
+@app.get("/api/presets")
+def presets():
+    with LOCK:
+        return jsonify([{"id": item["id"], "name": item["name"]} for item in list_presets()])
+
+
+@app.post("/api/presets")
+def save_preset():
+    raw = request.get_json(silent=True)
+    if not isinstance(raw, dict) or not isinstance(raw.get("name"), str) or not raw["name"].strip():
+        return jsonify(error="Enter a preset name."), 400
+    try:
+        doc = validate_portable(raw.get("document"))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    doc.pop("warnings", None)
+    doc.pop("track", None)
+    with LOCK:
+        items = list_presets()
+        name = raw["name"].strip()[:100]
+        if len(items) >= 50:
+            return jsonify(error="Delete a preset before saving another (50 maximum)."), 409
+        item = {"id": uuid.uuid4().hex, "name": name, "document": doc}
+        items.append(item)
+        write_presets(items)
+        return jsonify({"id": item["id"], "name": name}), 201
+
+
+@app.get("/api/presets/<preset_id>")
+def get_preset(preset_id):
+    with LOCK:
+        item = next((p for p in list_presets() if p["id"] == preset_id), None)
+        if not item:
+            abort(404)
+        return jsonify(item["document"])
+
+
+@app.delete("/api/presets/<preset_id>")
+def delete_preset(preset_id):
+    with LOCK:
+        items = list_presets()
+        kept = [p for p in items if p["id"] != preset_id]
+        if len(kept) == len(items):
+            abort(404)
+        write_presets(kept)
+        return jsonify(status="deleted")
 
 
 def public_job(project_id):
@@ -303,9 +421,9 @@ def worker(project_id, path, config, metadata, job):
                 job.update(state="rendering", progress=value, message=message)
     try:
         progress(0.01, "Preparing video")
-        render_video(path, config, read_json(path / "analysis.json"), metadata, progress, job["cancel"])
+        result = render_video(path, config, read_json(path / "analysis.json"), metadata, progress, job["cancel"])
         with LOCK:
-            job.update(state="done", progress=1, message="MP4 ready")
+            job.update(state="done", progress=1, message="MP4 ready · " + result)
     except Cancelled:
         with LOCK:
             job.update(state="cancelled", message="Export cancelled")

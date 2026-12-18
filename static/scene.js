@@ -45,16 +45,38 @@
     const defaults={titlePosition:'original',artistPosition:'original',progressPosition:'original',
         showTimestamps:true,timestampSize:100,waveformPosition:'center',waveformHeight:100,
         waveformThickness:100,waveformOpacity:78};
+    const designDefaults={"coverFit":"cover","coverAlignX":"center","coverAlignY":"center","coverZoom":100,"coverOffsetX":0,"coverOffsetY":0,"titleFont":"Arial","artistFont":"Arial","timeFont":"Arial","titleScale":100,"artistScale":100,"titleWeight":"600","artistWeight":"400","timeWeight":"400","titleColor":"#f9f8fb","artistColor":"#efebf6","timeColor":"#f6f2fc","titleOpacity":100,"artistOpacity":83,"timeOpacity":90,"titleSpacing":0,"artistSpacing":0,"timeSpacing":0,"showCard":true,"glassMode":"classic","cardScale":100,"cardX":0,"cardY":0,"coverSize":100,"cardRadius":3.5,"coverRadius":2.3,"cardOpacity":100,"glassBlur":0,"refraction":65,"borderWidth":100,"borderOpacity":23,"cardPadding":100,"showProgress":true,"barColor":"#faf8ff","barTrackColor":"#ffffff","barWidth":100,"barThickness":100,"barOpacity":100,"barTrackOpacity":28,"barRadius":100,"backgroundSource":"cover","backgroundColor":"#14131c","backgroundColor2":"#101018","backgroundFit":"cover","backgroundBlur":19,"backgroundBrightness":74,"backgroundSaturation":120,"backgroundZoom":109,"backgroundOpacity":100,"resolution":"1080","quality":"high","encoder":"cpu"};
     const coverZones=['coverTop','coverCenter','coverBottom'];
     const gap=h=>({kind:'gap',height:h});
     const rowsHeight=rows=>rows.reduce((sum,row)=>sum+row.height,0);
-    function font(size,weight='400'){return weight+' '+Math.round(size)+'px Arial,sans-serif';}
+    function font(size,weight='400',family='Arial'){
+        const generic=['sans-serif','serif','monospace'].includes(family);
+        return weight+' '+Math.max(1,Math.round(size))+'px '+(generic?family:JSON.stringify(family)+', Arial, sans-serif');
+    }
+    function typography(ctx,d,key,size){
+        ctx.font=font(size,d[key+'Weight'],d[key+'Font']);
+        ctx.letterSpacing=(size*d[key+'Spacing']/100)+'px';
+    }
+    function imageFit(ctx,image,x,y,w,h,mode='cover',ax='center',ay='center',zoom=1,dx=0,dy=0,originalScale=1){
+        const iw=image.naturalWidth||image.width,ih=image.naturalHeight||image.height;
+        if(!iw||!ih)return;
+        let dw,dh;
+        if(mode==='stretch'){dw=w;dh=h;}
+        else{
+            const factor=mode==='original'?originalScale:mode==='fit'?Math.min(w/iw,h/ih):Math.max(w/iw,h/ih);
+            dw=iw*factor;dh=ih*factor;
+        }
+        dw*=zoom;dh*=zoom;
+        const xFactor=ax==='left'?0:ax==='right'?1:.5,yFactor=ay==='top'?0:ay==='bottom'?1:.5;
+        ctx.drawImage(image,x+(w-dw)*xFactor+dx,y+(h-dh)*yFactor+dy,dw,dh);
+    }
     class MusicScene {
         constructor(canvas,width,height) {
             this.canvas=canvas;
             this.ctx=canvas.getContext('2d',{alpha:false});
             this.config={effects:{},intensity:0,title:'',artist:'',duration:1};
             this.cover=null;
+            this.backgroundImage=null;
             this.analysis=null;
             this.resize(width,height);
         }
@@ -63,7 +85,18 @@
             this.cachedLayout=null;
             this.makeBackground();
         }
-        setConfig(config) { this.config=config; this.cachedLayout=null; }
+        design(){return {...designDefaults,...this.config.design};}
+        setConfig(config) {
+            const previous=this.design();
+            this.config=config;this.cachedLayout=null;
+            const next=this.design();
+            if(['backgroundSource','backgroundColor','backgroundColor2','backgroundFit','backgroundBlur','backgroundBrightness','backgroundSaturation'].some(k=>previous[k]!==next[k]))this.makeBackground();
+        }
+        async setBackground(url){
+            if(!url){this.backgroundImage=null;this.makeBackground();return;}
+            const image=new Image();image.src=url;await image.decode();
+            this.backgroundImage=image;this.makeBackground();
+        }
         setAnalysis(analysis) { this.analysis=analysis; }
         async setCover(url) {
             if (!url) { this.cover=null; this.makeBackground(); return; }
@@ -74,22 +107,27 @@
             this.makeBackground();
         }
         makeBackground() {
-            const w=this.canvas.width,h=this.canvas.height;
-            if (!w || !h) return;
+            const w=this.canvas.width,h=this.canvas.height,d=this.design();
+            if(!w||!h)return;
             this.bg=document.createElement('canvas');
-            const scale=420/Math.max(w,h);
+            const scale=Math.min(1,(d.backgroundBlur===0?1600:Math.max(420,800-d.backgroundBlur*20))/Math.max(w,h));
             this.bg.width=Math.max(1,Math.round(w*scale));this.bg.height=Math.max(1,Math.round(h*scale));
             const c=this.bg.getContext('2d'),bw=this.bg.width,bh=this.bg.height;
-            c.fillStyle='#14131c';c.fillRect(0,0,bw,bh);
-            if (this.cover) {
-                c.filter='blur(19px) brightness(0.74) saturate(1.2)';
-                coverDraw(c,this.cover,-60,-60,bw+120,bh+120);
+            c.filter='brightness('+(d.backgroundBrightness/100)+') saturate('+(d.backgroundSaturation/100)+')';
+            c.fillStyle=d.backgroundSource==='black'?'#000':d.backgroundColor;c.fillRect(0,0,bw,bh);
+            const image=d.backgroundSource==='image'?this.backgroundImage:d.backgroundSource==='cover'?this.cover:null;
+            if(image){
+                const blur=d.backgroundBlur*Math.max(bw,bh)/420;
+                const bleed=Math.max(0,blur*3);
+                c.filter='blur('+blur+'px) brightness('+(d.backgroundBrightness/100)+') saturate('+(d.backgroundSaturation/100)+')';
+                imageFit(c,image,-bleed,-bleed,bw+2*bleed,bh+2*bleed,d.backgroundFit);
                 c.filter='none';
-            } else {
-                const g=c.createRadialGradient(bw*.25,bh*.25,0,bw*.4,bh*.5,Math.max(bw,bh));
-                g.addColorStop(0,'#51425f');g.addColorStop(1,'#101018');c.fillStyle=g;c.fillRect(0,0,bw,bh);
+            }else if(d.backgroundSource==='gradient'||d.backgroundSource==='cover'||d.backgroundSource==='image'){
+                const g=c.createLinearGradient(0,0,bw,bh);
+                g.addColorStop(0,d.backgroundSource==='cover'?'#51425f':d.backgroundColor);g.addColorStop(1,d.backgroundColor2);
+                c.fillStyle=g;c.fillRect(0,0,bw,bh);
             }
-            // Sample the softened palette for light effects; keep artwork untouched.
+            c.filter='none';
             const rgb=c.getImageData(Math.floor(bw*.55),Math.floor(bh*.45),1,1).data;
             this.accent=[Math.max(100,rgb[0]),Math.max(90,rgb[1]),Math.max(100,rgb[2])];
         }
@@ -107,21 +145,23 @@
         }
         getLayout() {
             if(this.cachedLayout)return this.cachedLayout;
-            const c=this.ctx,W=this.canvas.width,H=this.canvas.height,u=Math.min(W,H);
+            const c=this.ctx,W=this.canvas.width,H=this.canvas.height,d=this.design(),scale=d.cardScale/100,u=Math.min(W,H)*scale;
             const config=this.config,l={...defaults,...config.layout},e=config.effects||{};
             const portrait=H>W*1.25,landscape=W>H*1.25;
-            const cx=portrait?W*.465:W*.5,cy=portrait?H*.44:H*.5;
+            const cx=(portrait?W*.465:W*.5)+W*d.cardX/100,cy=(portrait?H*.44:H*.5)+H*d.cardY/100;
             const hasOriginalText=(l.titlePosition==='original'&&String(config.title||'').trim())||
                 (l.artistPosition==='original'&&String(config.artist||'').trim());
             // Keep the upstream wide two-column composition unless track info is moved off that column.
             const side=landscape&&!!hasOriginalText;
-            const cardW=side?W*.78:portrait?W*.78:landscape?H*.72:W*.65;
-            const artSize=side?H*.46:cardW*.79;
-            const pad=side?u*.06:u*.055,inner=u*.035;
-            const textW=side?cardW-u*.095-artSize-u*.065-u*.075:cardW-pad*2;
-            const titleSize=u*(side ? .052 : .036),artistSize=u*(side ? .028 : .024);
-            const timestampSize=artistSize*l.timestampSize/100;
-            const barH=Math.max(2,u*.004),timeH=l.showTimestamps?timestampSize*1.12+u*.009:0;
+            const cardW=(side?W*.78:portrait?W*.78:landscape?H*.72:W*.65)*scale;
+            const artSize=(side?H*.46*scale:cardW*.79)*d.coverSize/100;
+            const pad=(side?u*.06:u*.055)*d.cardPadding/100,inner=Math.min(u*.035,artSize*.15);
+            const leftPad=u*.095*d.cardPadding/100,rightPad=u*.075*d.cardPadding/100;
+            const textW=Math.max(1,side?cardW-leftPad-artSize-u*.065-rightPad:cardW-pad*2);
+            const baseArtist=u*(side ? .028 : .024);
+            const titleSize=u*(side ? .052 : .036)*d.titleScale/100,artistSize=baseArtist*d.artistScale/100;
+            const timestampSize=baseArtist*l.timestampSize/100;
+            const barH=Math.max(.5,u*.004*d.barThickness/100),timeH=l.showTimestamps?timestampSize*1.12+u*.009:0;
             const progressRow={kind:'progress',height:timeH+barH,barH,timeH,timestampSize};
             const amplitude=u*.055*l.waveformHeight/100*this.effectStrength('waveform');
             const lineWidth=Math.max(.2,u*.002*l.waveformThickness/100);
@@ -130,8 +170,8 @@
                 const isTitle=kind==='title',value=String(config[kind]||'');
                 if(!value.trim())return null;
                 const size=isTitle?titleSize:artistSize;
-                c.font=font(size,isTitle?'600':'400');
-                const lines=wrapText(c,value,width,isTitle?2:1);
+                c.save();typography(c,d,kind,size);
+                const lines=wrapText(c,value,width,isTitle?2:1);c.restore();
                 return {kind,size,lines,height:lines.length*size*1.12};
             };
             const textRows=(zone,width)=>{
@@ -153,19 +193,19 @@
             for(const zone of coverZones){
                 const rows=textRows(zone,artSize-inner*2);
                 if(e.waveform&&(l.waveformPosition===zone||
-                    (l.waveformPosition==='aboveProgress'&&l.progressPosition===zone)))append(rows,[waveRow]);
-                if(l.progressPosition===zone)append(rows,[progressRow]);
+                    (d.showProgress&&l.waveformPosition==='aboveProgress'&&l.progressPosition===zone)))append(rows,[waveRow]);
+                if(d.showProgress&&l.progressPosition===zone)append(rows,[progressRow]);
                 overlayGroups[zone]=rows;
             }
             const directRows=[];
-            if(l.progressPosition==='belowCover'){
+            if(d.showProgress&&l.progressPosition==='belowCover'){
                 if(e.waveform&&l.waveformPosition==='aboveProgress')directRows.push(waveRow,gap(u*.008));
                 directRows.push(progressRow);
             }
             const infoRows=textRows('original',textW);
-            const progressOriginal=l.progressPosition==='original';
+            const progressOriginal=d.showProgress&&l.progressPosition==='original';
             const waveOutside=e.waveform&&!coverZones.includes(l.waveformPosition)&&
-                !(l.waveformPosition==='aboveProgress'&&l.progressPosition!=='original');
+                !(d.showProgress&&l.waveformPosition==='aboveProgress'&&l.progressPosition!=='original');
             const free=infoRows.length?u*.07:u*.018;
             if(waveOutside){
                 if(l.waveformPosition==='underTitle')append(infoRows,[waveRow],u*.009);
@@ -193,7 +233,7 @@
             if(side){
                 const infoHeight=rowsHeight(infoRows);
                 cardH=Math.max(u*.65,artGroupHeight+pad*2,infoHeight+pad*2);
-                artX=cx-cardW/2+u*.095;
+                artX=cx-cardW/2+leftPad;
                 artY=cy-artGroupHeight/2+aboveHeight;
                 place(aboveRows,artX,artY-aboveHeight,artSize,'center');
                 place(directRows,artX,artY+artSize+(directRows.length?u*.021:0),artSize,'center');
@@ -213,10 +253,10 @@
                 const rows=overlayGroups[zone],height=rowsHeight(rows);
                 if(rows.length)overlays.push({zone,rows,height,pad:inner});
             }
-            return this.cachedLayout={cardW,cardH,artSize,ax:artX,ay:artY,cx,cy,placed,overlays,settings:l};
+            return this.cachedLayout={unit:u,cardW,cardH,artSize,ax:artX,ay:artY,cx,cy,placed,overlays,settings:l};
         }
         drawRow(row,t,f,overlay=false) {
-            const c=this.ctx,u=Math.min(this.canvas.width,this.canvas.height),l={...defaults,...this.config.layout};
+            const c=this.ctx,u=this.getLayout().unit,l={...defaults,...this.config.layout},d=this.design();
             const {x,y,width,height}=row;
             c.save();
             if(overlay){
@@ -225,8 +265,8 @@
             if(row.kind==='title'||row.kind==='artist'){
                 c.textAlign=row.align;c.textBaseline='top';
                 const title=row.kind==='title',textX=row.align==='left'?x:x+width/2;
-                c.fillStyle=title?'#f9f8fb':'rgba(239,235,246,.83)';
-                c.font=font(row.size,title?'600':'400');
+                c.fillStyle=d[row.kind+'Color'];c.globalAlpha=d[row.kind+'Opacity']/100;
+                typography(c,d,row.kind,row.size);
                 row.lines.forEach((s,i)=>c.fillText(s,textX,y+i*row.size*1.12));
             }else if(row.kind==='wave'){
                 const center=y+height/2;
@@ -240,21 +280,23 @@
             }else if(row.kind==='progress'){
                 const barY=y+row.timeH,duration=Number(this.config.duration)||1;
                 const progress=clamp(t/duration,0,1);
-                rounded(c,x,barY,width,row.barH,row.barH/2);c.fillStyle='rgba(255,255,255,.28)';c.fill();
+                const barW=width*d.barWidth/100,barX=x+(width-barW)/2,radius=row.barH/2*d.barRadius/100;
+                c.globalAlpha=d.barOpacity*d.barTrackOpacity/10000;
+                rounded(c,barX,barY,barW,row.barH,radius);c.fillStyle=d.barTrackColor;c.fill();
                 if(progress>0){
-                    rounded(c,x,barY,width*progress,row.barH,row.barH/2);
-                    c.fillStyle='#faf8ff';c.fill();
+                    c.globalAlpha=d.barOpacity/100;
+                    rounded(c,barX,barY,barW*progress,row.barH,radius);c.fillStyle=d.barColor;c.fill();
                 }
                 if(l.showTimestamps){
-                    c.font=font(row.timestampSize);c.textBaseline='bottom';c.fillStyle='rgba(246,242,252,.9)';
-                    c.textAlign='left';c.fillText(timestamp(t),x,barY-u*.009);
-                    c.textAlign='right';c.fillText(timestamp(duration),x+width,barY-u*.009);
+                    c.globalAlpha=d.timeOpacity/100;typography(c,d,'time',row.timestampSize);c.textBaseline='bottom';c.fillStyle=d.timeColor;
+                    c.textAlign='left';c.fillText(timestamp(t),barX,barY-u*.009);
+                    c.textAlign='right';c.fillText(timestamp(duration),barX+barW,barY-u*.009);
                 }
             }
             c.restore();
         }
         drawCover(t,f,artX,artY,artW) {
-            const c=this.ctx,u=Math.min(this.canvas.width,this.canvas.height);
+            const c=this.ctx,u=this.getLayout().unit,d=this.design();
             const kick=f[0]||0,bass=f[1]||0,mid=f[2]||0,high=f[3]||0;
             const motion=this.effectStrength('coverMotion');
             const refraction=this.effectStrength('coverRipple')*(.65*kick+.35*mid);
@@ -267,9 +309,10 @@
                     ctx.fillText('♫',x+size/2,y+size/2);
                     return;
                 }
-                const zoom=1+motion*(.055+.045*(.5+.5*Math.sin(t*.43))+.015*kick);
-                const dx=motion*size*.015*Math.sin(t*.31),dy=motion*size*.014*Math.cos(t*.27);
-                coverDraw(ctx,this.cover,x+(size-size*zoom)/2+dx,y+(size-size*zoom)/2+dy,size*zoom,size*zoom,true);
+                const zoom=d.coverZoom/100*(1+motion*(.055+.045*(.5+.5*Math.sin(t*.43))+.015*kick));
+                const dx=size*(d.coverOffsetX/100+motion*.015*Math.sin(t*.31)),dy=size*(d.coverOffsetY/100+motion*.014*Math.cos(t*.27));
+                const originalScale=this.canvas.width/(this.config.outputWidth||this.canvas.width);
+                imageFit(ctx,this.cover,x,y,size,size,d.coverFit,d.coverAlignX,d.coverAlignY,zoom,dx,dy,originalScale);
             };
             drawImage(c,artX,artY,artW);
             // Refract narrow edge-biased strips of the rendered artwork; the source image is unchanged.
@@ -307,52 +350,168 @@
                 c.fillStyle=shine;c.fillRect(-artW*1.6,-artW*1.5,artW*3.2,artW*3);c.restore();
             }
         }
-        draw(t) {
-            const c=this.ctx,W=this.canvas.width,H=this.canvas.height,unit=Math.min(W,H);
-            const f=this.features(t),kick=f[0]||0,bass=f[1]||0,mid=f[2]||0;
-            const pulse=this.effectStrength('pulse')*(.75*kick+.25*bass);
-            const glow=this.effectStrength('glow')*(.55*kick+.35*bass+.1*mid);
-            const ripple=this.effectStrength('ripple')*(.7*kick+.3*mid);
-            const portrait=H>W*1.25;
-            const cx=portrait?W*.465:W*.5, cy=portrait?H*.44:H*.5;
-            const driftX=Math.sin(t*.14)*unit*.016,driftY=Math.cos(t*.11)*unit*.012;
-            c.fillStyle='#0c0b10';c.fillRect(0,0,W,H);
-            const zoom=1.09+glow*.028;
-            c.drawImage(this.bg,(W-W*zoom)/2+driftX,(H-H*zoom)/2+driftY,W*zoom,H*zoom);
-            const vignette=c.createRadialGradient(cx,cy,unit*.1,cx,cy,Math.max(W,H)*.72);
-            vignette.addColorStop(0,'rgba(7,6,12,.05)');vignette.addColorStop(1,'rgba(3,3,7,.82)');
-            c.fillStyle=vignette;c.fillRect(0,0,W,H);
-            const [r,g,b]=this.accent;
-            if (glow>0) {
-                const aura=c.createRadialGradient(cx,cy,0,cx,cy,unit*.75);
-                aura.addColorStop(0,'rgba('+r+','+g+','+b+','+(glow*.4)+')');
+        drawBackground(t,f){
+            const c=this.ctx,W=this.canvas.width,H=this.canvas.height,u=Math.min(W,H),d=this.design();
+            const kick=f[0]||0,bass=f[1]||0,mid=f[2]||0,high=f[3]||0;
+            const pulse=this.effectStrength('bgPulse')*(.7*kick+.3*bass);
+            const glow=this.effectStrength('glow')*(.55*kick+.35*bass+.1*mid)+
+                this.effectStrength('bgLight')*(.65*kick+.35*bass);
+            const motion=this.effectStrength('bgMotion');
+            const bend=this.effectStrength('bgRipple')*(.6*kick+.4*mid);
+            const zoom=d.backgroundZoom/100+.045*pulse+.025*motion*(1+Math.sin(t*.2));
+            const dx=Math.sin(t*.14)*u*.065*motion,dy=Math.cos(t*.11)*u*.05*motion;
+            const x=(W-W*zoom)/2+dx,y=(H-H*zoom)/2+dy,w=W*zoom,h=H*zoom;
+            c.fillStyle=d.backgroundSource==='black'?'#000':'#0c0b10';c.fillRect(0,0,W,H);
+            c.save();c.globalAlpha=d.backgroundOpacity/100;
+            c.drawImage(this.bg,x,y,w,h);
+            if(bend>.001){
+                const sh=this.bg.height,step=Math.max(1,Math.round(sh/55));
+                for(let sy=0;sy<sh;sy+=step){
+                    const count=Math.min(step,sh-sy),offset=Math.sin(sy/sh*14+t*4)*u*.045*bend;
+                    c.drawImage(this.bg,0,sy,this.bg.width,count,x+offset,y+sy/sh*h,w,count/sh*h+.5);
+                }
+            }
+            c.restore();
+            const cx=W*.5,cy=H*.44,[r,g,b]=this.accent;
+            if(d.backgroundSource==='cover'||d.backgroundSource==='image'){
+                const v=c.createRadialGradient(cx,cy,u*.1,cx,cy,Math.max(W,H)*.72);
+                v.addColorStop(0,'rgba(7,6,12,.05)');v.addColorStop(1,'rgba(3,3,7,.82)');
+                c.fillStyle=v;c.fillRect(0,0,W,H);
+            }
+            if(glow>0){
+                const aura=c.createRadialGradient(cx,cy,0,cx,cy,u*.9);
+                aura.addColorStop(0,'rgba('+r+','+g+','+b+','+Math.min(.7,glow*.4)+')');
                 aura.addColorStop(1,'rgba('+r+','+g+','+b+',0)');
                 c.fillStyle=aura;c.fillRect(0,0,W,H);
             }
-            const layout=this.getLayout();
-            const {cardW,cardH,artSize,ax,ay}=layout;
-            const x=cx-cardW/2,y=cy-cardH/2,rad=unit*.035;
-            c.save();
-            c.shadowColor='rgba(0,0,0,.4)';c.shadowBlur=unit*.04;c.shadowOffsetY=unit*.018;
-            rounded(c,x,y,cardW,cardH,rad);c.fillStyle='rgba(25,23,32,.76)';c.fill();
-            c.restore();
-            c.save();rounded(c,x,y,cardW,cardH,rad);c.clip();
-            // Soft refracted light inside the glass (independent of the artwork effects).
-            const displacement=ripple*unit*.045;
-            c.globalAlpha=.48;
-            c.drawImage(this.bg,-W*.09+Math.sin(t*1.7)*displacement,-H*.09+Math.cos(t*1.3)*displacement,W*1.18,H*1.18);
-            c.globalAlpha=1;
-            const tint=c.createLinearGradient(x,y,x+cardW,y+cardH);
-            tint.addColorStop(0,'rgba(255,255,255,.16)');tint.addColorStop(.45,'rgba(255,255,255,.045)');tint.addColorStop(1,'rgba(0,0,0,.24)');
-            c.fillStyle=tint;c.fillRect(x,y,cardW,cardH);
-            if (ripple>.001) {
-                const rr=unit*(.14+.48*(1-kick));
-                const wave=c.createRadialGradient(cx,cy,Math.max(0,rr-unit*.07),cx,cy,rr+unit*.075);
-                wave.addColorStop(0,'rgba(255,255,255,0)');wave.addColorStop(.52,'rgba(255,255,255,'+(ripple*.17)+')');wave.addColorStop(1,'rgba(255,255,255,0)');
-                c.fillStyle=wave;c.fillRect(x,y,cardW,cardH);
+            const shimmer=this.effectStrength('bgShimmer')*(.25+.5*kick+.25*high);
+            if(shimmer>0){
+                const p=((t*.12)%1.6-.3)*W;
+                const g1=c.createLinearGradient(p-u*.25,0,p+u*.25,H*.35);
+                g1.addColorStop(0,'rgba(255,255,255,0)');g1.addColorStop(.5,'rgba(255,240,225,'+(shimmer*.12)+')');g1.addColorStop(1,'rgba(255,255,255,0)');
+                c.fillStyle=g1;c.fillRect(0,0,W,H);
             }
-            c.restore();
-            rounded(c,x,y,cardW,cardH,rad);c.lineWidth=Math.max(1,unit*.0015);c.strokeStyle='rgba(255,255,255,.23)';c.stroke();
+            const bokeh=this.effectStrength('bgBokeh');
+            if(bokeh>0){
+                for(let i=0;i<18;i++){
+                    const fx=((i*.618033+t*.011*(1+i%3))%1)*W;
+                    const fy=(.5+.5*Math.sin(i*2.39+t*.11))*H;
+                    const rad=u*(.025+(i%5)*.017)*(1+kick*.1);
+                    const g1=c.createRadialGradient(fx,fy,0,fx,fy,rad);
+                    g1.addColorStop(0,'rgba('+r+','+g+','+b+','+(bokeh*(.05+bass*.14))+')');g1.addColorStop(1,'rgba('+r+','+g+','+b+',0)');
+                    c.fillStyle=g1;c.fillRect(fx-rad,fy-rad,rad*2,rad*2);
+                }
+            }
+            const rays=this.effectStrength('bgRays')*(.23+.6*kick+.17*mid);
+            if(rays>0){
+                c.save();c.translate(W*.5,H*.14);c.rotate(Math.sin(t*.23)*.23);
+                for(let i=-1;i<=1;i++){
+                    c.save();c.rotate(i*.36);
+                    const grad=c.createLinearGradient(-u*.14,0,u*.14,0);
+                    grad.addColorStop(0,'rgba(255,255,255,0)');grad.addColorStop(.5,'rgba('+r+','+g+','+b+','+(rays*.12)+')');grad.addColorStop(1,'rgba(255,255,255,0)');
+                    c.fillStyle=grad;c.fillRect(-u*.14,-u*.25,u*.28,H*1.6);c.restore();
+                }
+                c.restore();
+            }
+        }
+        // Screen-space optical model: signed distance & normals of a rounded glass
+        // bevel, Snell-law bend plus magnification, sampling actual background pixels.
+        // Cached displacement field; bounded scratch resolution for constant export cost.
+        opticalBackdrop(x,y,w,h,r,strength,blur){
+            const W=this.canvas.width,H=this.canvas.height,scale=Math.min(1,1000/Math.max(W,H));
+            const sw=Math.max(1,Math.round(W*scale)),sh=Math.max(1,Math.round(H*scale));
+            if(!this.sampleCanvas)this.sampleCanvas=document.createElement('canvas');
+            const sample=this.sampleCanvas;
+            if(sample.width!==sw||sample.height!==sh){sample.width=sw;sample.height=sh;}
+            const sc=sample.getContext('2d',{willReadFrequently:true});
+            sc.filter=blur?'blur('+blur*scale+'px)':'none';sc.clearRect(0,0,sw,sh);sc.drawImage(this.canvas,0,0,sw,sh);sc.filter='none';
+            const sx=sw/W,sy=sh/H,left=Math.max(0,Math.floor(x*sx)),top=Math.max(0,Math.floor(y*sy));
+            const right=Math.min(sw,Math.ceil((x+w)*sx)),bottom=Math.min(sh,Math.ceil((y+h)*sy));
+            const ow=right-left,oh=bottom-top;
+            if(ow<=0||oh<=0)return null;
+            const key=[sw,sh,x,y,w,h,r,strength,left,top,ow,oh].join(',');
+            if(this.lensMap?.key!==key){
+                const u=new Float32Array(ow*oh),v=new Float32Array(ow*oh);
+                const radius=Math.min(r,w/2,h/2),bevel=Math.max(1,Math.min(w,h)*.15),power=strength/100;
+                for(let j=0,k=0;j<oh;j++)for(let i=0;i<ow;i++,k++){
+                    const px=(left+i+.5)/sx,py=(top+j+.5)/sy,ax=px-x-w/2,ay=py-y-h/2;
+                    const qx=Math.abs(ax)-(w/2-radius),qy=Math.abs(ay)-(h/2-radius);
+                    const ox=Math.max(qx,0),oy=Math.max(qy,0),len=Math.hypot(ox,oy);
+                    const distance=radius-len-Math.min(Math.max(qx,qy),0);
+                    let nx=0,ny=0;
+                    if(len>0){nx=ox/len*Math.sign(ax);ny=oy/len*Math.sign(ay);}
+                    else if(qx>=qy)nx=Math.sign(ax);else ny=Math.sign(ay);
+                    const edge=clamp(distance/bevel,0,1),taper=Math.min(1,edge*2);
+                    const angle=Math.sin(Math.PI*edge)*.95*power;
+                    const refracted=Math.asin(Math.sin(angle)/1.46);
+                    const shift=Math.tan(angle-refracted)*bevel*2.4;
+                    const mag=.085*power*taper;
+                    u[k]=clamp((px-nx*shift-ax*mag)*sx-.5,0,sw-1);
+                    v[k]=clamp((py-ny*shift-ay*mag)*sy-.5,0,sh-1);
+                }
+                this.lensMap={key,u,v};
+            }
+            if(!this.refractCanvas)this.refractCanvas=document.createElement('canvas');
+            const dest=this.refractCanvas;
+            if(dest.width!==ow||dest.height!==oh){dest.width=ow;dest.height=oh;}
+            const rc=dest.getContext('2d'),src=sc.getImageData(0,0,sw,sh).data;
+            const image=rc.createImageData(ow,oh),out=image.data,{u,v}=this.lensMap;
+            // Bilinear sampling reduces visible steps at the glass edge.
+            for(let k=0,p=0;k<u.length;k++,p+=4){
+                const fx=u[k],fy=v[k],ix=Math.floor(fx),iy=Math.floor(fy),a=fx-ix,b=fy-iy;
+                const i00=(iy*sw+ix)*4,i01=(iy*sw+Math.min(sw-1,ix+1))*4;
+                const i10=(Math.min(sh-1,iy+1)*sw+ix)*4,i11=(Math.min(sh-1,iy+1)*sw+Math.min(sw-1,ix+1))*4;
+                for(let j=0;j<3;j++)out[p+j]=(src[i00+j]*(1-a)+src[i01+j]*a)*(1-b)+(src[i10+j]*(1-a)+src[i11+j]*a)*b;
+                out[p+3]=255;
+            }
+            rc.putImageData(image,0,0);
+            return {canvas:dest,x:left/sx,y:top/sy,w:ow/sx,h:oh/sy};
+        }
+        draw(t) {
+            const c=this.ctx,W=this.canvas.width,H=this.canvas.height,d=this.design(),f=this.features(t);
+            const kick=f[0]||0,bass=f[1]||0,mid=f[2]||0;
+            const pulse=this.effectStrength('pulse')*(.75*kick+.25*bass);
+            const ripple=this.effectStrength('ripple')*(.7*kick+.3*mid);
+            this.drawBackground(t,f);
+            const layout=this.getLayout(),{cardW,cardH,artSize,ax,ay,cx,cy,unit}=layout;
+            const x=cx-cardW/2,y=cy-cardH/2,rad=unit*d.cardRadius/100;
+            if(d.showCard&&d.cardOpacity>0){
+                const opacity=d.cardOpacity/100;
+                let optical=null;
+                if(d.glassMode==='refract'){
+                    try{optical=this.opticalBackdrop(x,y,cardW,cardH,rad,d.refraction,d.glassBlur*Math.min(W,H)/1080);}catch(_){optical=null;}
+                }
+                c.save();
+                c.shadowColor='rgba(0,0,0,'+(.4*opacity)+')';c.shadowBlur=unit*.04;c.shadowOffsetY=unit*.018;
+                rounded(c,x,y,cardW,cardH,rad);c.fillStyle='rgba(25,23,32,'+((optical ? .16 : .76)*opacity)+')';c.fill();
+                c.restore();
+                c.save();rounded(c,x,y,cardW,cardH,rad);c.clip();
+                if(optical){
+                    c.globalAlpha=opacity;c.drawImage(optical.canvas,optical.x,optical.y,optical.w,optical.h);c.globalAlpha=1;
+                }else{
+                    const displacement=ripple*unit*.045;
+                    c.globalAlpha=.48*opacity;
+                    c.filter=d.glassBlur?'blur('+(d.glassBlur*Math.min(W,H)/1080)+'px)':'none';
+                    c.drawImage(this.bg,-W*.09+Math.sin(t*1.7)*displacement,-H*.09+Math.cos(t*1.3)*displacement,W*1.18,H*1.18);
+                    c.filter='none';c.globalAlpha=1;
+                }
+                const tint=c.createLinearGradient(x,y,x+cardW,y+cardH);
+                tint.addColorStop(0,'rgba(255,255,255,'+(.16*opacity)+')');
+                tint.addColorStop(.45,'rgba(255,255,255,'+(.045*opacity)+')');
+                tint.addColorStop(1,'rgba(0,0,0,'+(.24*opacity)+')');
+                c.fillStyle=tint;c.fillRect(x,y,cardW,cardH);
+                if(ripple>.001){
+                    const rr=unit*(.14+.48*(1-kick));
+                    const wave=c.createRadialGradient(cx,cy,Math.max(0,rr-unit*.07),cx,cy,rr+unit*.075);
+                    wave.addColorStop(0,'rgba(255,255,255,0)');wave.addColorStop(.52,'rgba(255,255,255,'+(ripple*.17*opacity)+')');wave.addColorStop(1,'rgba(255,255,255,0)');
+                    c.fillStyle=wave;c.fillRect(x,y,cardW,cardH);
+                }
+                c.restore();
+                if(d.borderWidth>0&&d.borderOpacity>0){
+                    rounded(c,x,y,cardW,cardH,rad);c.lineWidth=Math.max(.2,unit*.0015*d.borderWidth/100);
+                    c.strokeStyle='rgba(255,255,255,'+(d.borderOpacity/100)+')';c.stroke();
+                }
+            }
             // The spectrum remains independently selectable around the square.
             const spectrumStrength=this.effectStrength('spectrum');
             if(spectrumStrength>0){
@@ -371,7 +530,7 @@
             const artX=ax+(artSize-artW)/2,artY=ay+(artSize-artW)/2;
             c.save();
             c.shadowColor='rgba(0,0,0,.55)';c.shadowBlur=unit*.02;c.shadowOffsetY=unit*.01;
-            rounded(c,artX,artY,artW,artW,unit*.023);c.fillStyle='#15141b';c.fill();
+            rounded(c,artX,artY,artW,artW,unit*d.coverRadius/100);c.fillStyle='#15141b';c.fill();
             c.shadowColor='transparent';c.clip();
             this.drawCover(t,f,artX,artY,artW);
             for(const group of layout.overlays){

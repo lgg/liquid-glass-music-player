@@ -16,7 +16,8 @@ from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
 from analysis import RATE, analyze
-from app import app, JOBS, validate_config
+from app import app, JOBS, validate_config, validate_portable
+from render import dimensions
 
 
 def audio_bytes(seconds=1.1):
@@ -84,6 +85,22 @@ class AnalysisTest(unittest.TestCase):
                     {"layout":{"waveformOpacity":float("inf")}}]:
             with self.assertRaises(ValueError):
                 validate_config({"format":"916","fps":30,**bad},meta)
+
+    def test_portable_and_font_fallback(self):
+        doc=validate_portable({"version":1,"settings":{"format":"916","fps":60,
+            "design":{"coverFit":"cover","coverAlignY":"bottom","titleFont":"NonexistentTestFont",
+                      "glassMode":"refract","resolution":"2160","titleScale":250},
+            "effects":{"bgPulse":True},"effectIntensities":{"bgPulse":45}}})
+        self.assertEqual(doc["settings"]["design"]["titleFont"],"Arial")
+        self.assertTrue(doc["warnings"])
+        self.assertEqual(doc["settings"]["design"]["coverAlignY"],"bottom")
+        self.assertEqual(doc["settings"]["design"]["titleScale"],250)
+        self.assertEqual(dimensions(doc["settings"]),(2160,3840))
+        self.assertNotIn("start",doc["settings"])
+        for bad in [{"version":2},{"version":1,"settings":{"format":"916","fps":60,"design":{"coverZoom":0}}},
+                    {"version":1,"settings":{"format":"916","fps":60},"background":"invalid"}]:
+            with self.assertRaises(ValueError):
+                validate_portable(bad)
 
     def test_invalid_export(self):
         for body in [None, {"format": []}, {"format":"916","fps":60,"start":float("nan")}]:
@@ -206,6 +223,63 @@ class IntegrationTest(unittest.TestCase):
             page.locator("[data-reset=pulse]").click()
             self.assertEqual(page.locator("#value-pulse").inner_text(),"35%")
             set_range("#strength-pulse",20)
+            # Exercise new settings, actual optical pixel displacement, and portable styles.
+            optical=page.evaluate("""() => {
+                const scene=new window.MusicScene(document.createElement('canvas'),200,300);
+                const c=scene.ctx;
+                for(let x=0;x<200;x++){c.fillStyle='rgb('+x+',0,0)';c.fillRect(x,0,1,300);}
+                const a=scene.opticalBackdrop(20,40,160,220,15,0,0);
+                const before=a.canvas.getContext('2d').getImageData(0,0,a.canvas.width,a.canvas.height).data.slice();
+                const b=scene.opticalBackdrop(20,40,160,220,15,80,0);
+                const after=b.canvas.getContext('2d').getImageData(0,0,b.canvas.width,b.canvas.height).data;
+                return before.some((v,i)=>Math.abs(v-after[i])>2);
+            }""")
+            self.assertTrue(optical)
+            def design(key,value):
+                page.locator("#design-"+key).evaluate("""(e,v)=>{
+                    if(e.type==='checkbox')e.checked=v;else e.value=String(v);
+                    e.dispatchEvent(new Event('input',{bubbles:true}));
+                }""",value)
+            design("glassMode","refract")
+            design("coverAlignY","bottom")
+            design("coverZoom",125)
+            design("titleScale",125)
+            design("backgroundSource","gradient")
+            design("resolution","2160")
+            self.assertEqual(page.locator("#resolution").inner_text(),"2160 × 3840")
+            design("resolution","1080")
+            design("encoder","nvidia")
+            page.locator("[data-effect=bgLight]").evaluate("""e=>{e.checked=true;e.dispatchEvent(new Event('input',{bubbles:true}));}""")
+            page.locator("#backgroundInput").set_input_files({"name":"background.png","mimeType":"image/png","buffer":png_bytes()})
+            page.wait_for_function("!document.getElementById('exportBtn').disabled && document.getElementById('design-backgroundSource').value==='image'")
+            page.get_by_text("Saved presets & settings files",exact=True).click()
+            page.locator("#presetName").fill("Test style")
+            page.locator("#savePreset").click()
+            page.wait_for_function("document.getElementById('settingsMessage').textContent==='Preset saved.'")
+            preset_id=page.locator("#savedPreset").input_value()
+            preset=page.request.get(self.url+"/api/presets/"+preset_id).json()
+            self.assertTrue(preset["background"].startswith("data:image/png;base64,"))
+            self.assertIsNone(preset.get("track"))
+            self.assertEqual(preset["settings"]["design"]["coverAlignY"],"bottom")
+            design("coverZoom",80)
+            page.locator("#loadPreset").click()
+            page.wait_for_function("document.getElementById('settingsMessage').textContent==='Settings applied.'")
+            self.assertEqual(page.locator("#design-coverZoom").input_value(),"125")
+            with page.expect_download() as downloaded:
+                page.locator("#exportSettings").click()
+            document=json.loads(Path(downloaded.value.path()).read_text(encoding="utf-8"))
+            document["settings"]["design"]["titleFont"]="NonexistentTestFont"
+            document["track"]={"title":"Do not replace","artist":"Do not replace"}
+            page.locator("#settingsInput").set_input_files({"name":"style.json","mimeType":"application/json","buffer":json.dumps(document).encode()})
+            page.wait_for_function("document.getElementById('settingsMessage').textContent.includes('unavailable')")
+            self.assertEqual(page.locator("#title").input_value(),"Test track")
+            self.assertEqual(page.locator("#design-titleFont").input_value(),"Arial")
+            self.assertEqual(page.locator("#design-glassMode").input_value(),"refract")
+            self.assertTrue(page.request.delete(self.url+"/api/presets/"+preset_id).ok)
+            page.locator("#safeZones").check()
+            with page.expect_download() as frame:
+                page.locator("#saveFrame").click()
+            self.assertTrue(Path(frame.value.path()).read_bytes().startswith(b"\x89PNG"))
             page.set_viewport_size({"width":375,"height":812})
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
             page.set_viewport_size({"width":1280,"height":800})
@@ -226,6 +300,10 @@ class IntegrationTest(unittest.TestCase):
             self.assertEqual(payload["layout"]["waveformThickness"],150)
             self.assertEqual(payload["layout"]["waveformOpacity"],60)
             self.assertTrue(payload["effects"]["coverRipple"])
+            self.assertTrue(payload["effects"]["bgLight"])
+            self.assertEqual(payload["design"]["glassMode"],"refract")
+            self.assertEqual(payload["design"]["coverAlignY"],"bottom")
+            self.assertEqual(payload["design"]["encoder"],"nvidia")
             page.locator("#download").wait_for(state="visible",timeout=240000)
             response=page.request.get(self.url+page.locator("#download").get_attribute("href"))
             self.assertTrue(response.ok)

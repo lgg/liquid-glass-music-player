@@ -32,6 +32,16 @@ Choose Player and drop a single audio/video file anywhere on the home page, or c
 
 The MP4 is H.264 (yuv420p) with stereo AAC audio from the original source, not from the preview Opus. A single Chromium renderer draws frames and streams them to FFmpeg without storing thousands of image files. The vertical layout leaves room for platform overlays; actual social-app UI and duration limits may differ.
 
+## Personal styles and artwork
+
+- **Saved presets & settings files:** Save as preset stores a named style in `data/presets.json` (or the configured `LIQUID_GLASS_DATA` folder), not browser cache. Export JSON creates a portable version-1 style file. Import via the button or drag a JSON onto the studio. Settings preserve layout, typography, effects and individual strengths, background, glass, bar, aspect ratio, frame rate, quality and resolution, without replacing the new song/cover or its clip range. Custom background PNGs are embedded. Track text is optional for JSON export/import; presets are style-only. Copy the JSON to another machine; missing installed font families fall back to Arial with a warning.
+- **Cover:** Cover fills the square by cropping (center by default); Fit preserves the entire image, Stretch fills without maintaining proportions, Original uses source pixels at export scale. Choose vertical and horizontal anchors, zoom and offsets. Controls intentionally allow large offsets and oversizing.
+- **Typography:** Choose installed system font families independently for title, artist and timestamps, plus size, weight, color, opacity and spacing. Browser and renderer use local machine fonts; import never installs fonts.
+- **Liquid Glass:** Adjust card scale and position, artwork scale, padding, corner radii, opacity, blur and border, or turn the card off. Classic is the original-style translucent material. Optical refraction samples the actual background behind a rounded glass bevel using an approximate signed-distance/normal/Snell-law displacement and magnification; this is a screen-space optical simulation, not full 3D ray tracing.
+- **Background:** Blurred cover, black, solid color, gradient or uploaded image. Adjust fit, zoom, blur, brightness, saturation and opacity. Separate Pulse, Light, Ripple, Motion, Shimmer, Bokeh and Light Rays effects are individually adjustable through the existing intensity controls.
+- **Progress bar:** Independent filled/unfilled color and opacity, width, thickness, roundness and visibility.
+- **Video:** Full HD or 4K (twice each Full HD dimension), three quality levels, CPU or optional NVIDIA NVENC. The app probes actual encoding support and retries with CPU if NVENC fails. CPU is default; GPU and driver support depend on the machine. Test export renders up to eight seconds around the playhead; Save PNG frame renders the current frame at output size. Safe-zone guides are approximate social-app overlays for preview only and never burned into exported media.
+
 ## Audio-reactive visual design
 
 The offline NumPy FFT analysis samples the decoded audio at 60 feature frames per second. It derives bass/mid/treble energy, low-frequency attack envelopes, 24 spectrum bands, and 32 signed waveform peaks. Beat-like accents follow the audio instead of a fixed BPM animation; they are not guaranteed to identify musical downbeats or separate instruments in every mix.
@@ -42,7 +52,7 @@ The preview and export use the same timestamp-indexed data and Canvas scene. Pul
 
 Local-only by default: the Flask server binds to 127.0.0.1. Do not expose this personal tool directly to the internet; it is not an authenticated multi-tenant production service.
 
-Projects have random identifiers and separate directories under data/ (override with LIQUID_GLASS_DATA). Uploads are limited to 300 MB and tracks to 20 minutes; covers to 25 MB. Only one video export runs at a time to limit CPU/RAM load. Old projects (24 hours since last use) are cleaned on new uploads; active exports are not removed. After a server restart, open studio links can be re-exported, but in-memory export status is lost. Files can be manually removed while the server is stopped. Set PORT to choose another local port.
+Projects have random identifiers and separate directories under data/ (override with LIQUID_GLASS_DATA). Uploads are limited to 300 MB and tracks to 20 minutes; covers and background uploads to 25 MB. Only one video export runs at a time to limit CPU/RAM load. Old projects (24 hours since last use) are cleaned on new uploads; active exports are not removed. Saved presets persist across server restarts and project cleanup. After a server restart, open studio links can be re-exported, but in-memory export status is lost. Files can be manually removed while the server is stopped. Set PORT to choose another local port.
 
 ## Tests
 

@@ -1,3 +1,19 @@
+{% macro design_field(key, spec) %}
+{% if spec.type == 'checkbox' %}
+<label class="switch">{{ spec.label }}<input type="checkbox" id="design-{{ key }}" data-design="{{ key }}" {% if spec.default %}checked{% endif %}><span aria-hidden="true"></span></label>
+{% elif spec.type in ['select', 'font'] %}
+<label for="design-{{ key }}">{{ spec.label }}</label>
+<select id="design-{{ key }}" data-design="{{ key }}">
+{% if spec.type == 'font' %}{% for name in fonts %}<option value="{{ name }}" {% if name == spec.default %}selected{% endif %}>{{ name }}</option>{% endfor %}
+{% else %}{% for value, label in spec.options %}<option value="{{ value }}" {% if value == spec.default %}selected{% endif %}>{{ label }}</option>{% endfor %}{% endif %}
+</select>
+{% elif spec.type == 'range' %}
+<div class="inline-label"><label for="design-{{ key }}">{{ spec.label }}</label><output data-design-output="{{ key }}" data-unit="{{ spec.unit }}">{{ spec.default }}{{ spec.unit }}</output></div>
+<input type="range" id="design-{{ key }}" data-design="{{ key }}" min="{{ spec.min }}" max="{{ spec.max }}" step="{{ spec.step }}" value="{{ spec.default }}">
+{% else %}
+<div class="color-row"><label for="design-{{ key }}">{{ spec.label }}</label><input type="color" id="design-{{ key }}" data-design="{{ key }}" value="{{ spec.default }}"></div>
+{% endif %}
+{% endmacro %}
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Create video · Liquid Glass</title><link rel="stylesheet" href="{{ url_for('static', filename='studio.css') }}"></head>
 <body class="studio">
@@ -24,6 +40,17 @@
         </section>
         <section>
             <h2>Style</h2>
+            <details class="settings-details">
+                <summary>Saved presets &amp; settings files</summary>
+                <label for="savedPreset">My presets</label><select id="savedPreset"><option value="">Select a saved preset</option></select>
+                <div class="button-row"><button type="button" class="secondary" id="loadPreset">Load</button><button type="button" class="secondary" id="deletePreset">Delete</button></div>
+                <label for="presetName">Preset name</label><input id="presetName" maxlength="100" placeholder="My visual style">
+                <button type="button" id="savePreset" class="secondary full">Save as preset</button>
+                <label class="switch">Include / apply track text<input id="includeTrack" type="checkbox"><span aria-hidden="true"></span></label>
+                <div class="button-row"><button type="button" id="exportSettings" class="secondary">Export JSON</button><button type="button" id="importSettings" class="secondary">Import JSON</button></div>
+                <input type="file" id="settingsInput" accept=".json,application/json" hidden>
+                <p class="muted" id="settingsMessage" role="status">Saved presets stay on this installation. Drop a JSON file here to import.</p>
+            </details>
             <label for="preset">Preset</label>
             <select id="preset">
                 <option value="classic">Classic</option><option value="liquid" selected>Liquid Pulse</option>
@@ -49,7 +76,7 @@
             <details class="advanced-effects">
                 <summary>Individual effect intensity</summary>
                 <p class="muted">Each adjusted effect overrides the global intensity. Reset restores the global value.</p>
-                {% for key, label in [('pulse', 'Bass Pulse'), ('glow', 'Ambient Glow'), ('ripple', 'Liquid Ripple'), ('waveform', 'Waveform'), ('spectrum', 'Spectrum Aura'), ('coverLight', 'Cover Light Pulse'), ('shimmer', 'Glass Shimmer'), ('coverRipple', 'Cover Ripple'), ('coverMotion', 'Cover Motion')] %}
+                {% for key, label in [('pulse', 'Bass Pulse'), ('glow', 'Ambient Glow'), ('ripple', 'Liquid Ripple'), ('waveform', 'Waveform'), ('spectrum', 'Spectrum Aura'), ('coverLight', 'Cover Light Pulse'), ('shimmer', 'Glass Shimmer'), ('coverRipple', 'Cover Ripple'), ('coverMotion', 'Cover Motion'), ('bgPulse', 'Background Pulse'), ('bgLight', 'Background Light'), ('bgRipple', 'Background Ripple'), ('bgMotion', 'Background Motion'), ('bgShimmer', 'Background Shimmer'), ('bgBokeh', 'Bokeh'), ('bgRays', 'Light Rays')] %}
                 <div class="effect-intensity-row" data-intensity-row="{{ key }}">
                     <div class="inline-label"><label for="strength-{{ key }}">{{ label }}</label><output id="value-{{ key }}">35%</output><button type="button" class="reset-intensity" data-reset="{{ key }}" hidden>Reset</button></div>
                     <input type="range" id="strength-{{ key }}" data-strength="{{ key }}" min="0" max="100" step="1" value="35">
@@ -82,11 +109,37 @@
             <div class="inline-label"><label for="waveformOpacity">Opacity</label><output id="waveformOpacityValue">78%</output></div>
             <input type="range" id="waveformOpacity" min="0" max="100" step="1" value="78">
         </section>
+        {% for group, fields in settings_groups.items() %}
+        {% if group != 'Export' %}
+        <section>
+            <details class="settings-details">
+                <summary>{{ group }}</summary>
+                {% for key, spec in fields.items() %}{{ design_field(key, spec) }}{% endfor %}
+                {% if group == 'Background' %}
+                <input type="file" id="backgroundInput" accept="image/*" hidden>
+                <button type="button" class="secondary full" id="chooseBackground">Choose background image</button>
+                <h3 class="section-label">Background effects</h3>
+                <div class="effect-list">
+                <label class="switch">Background Pulse<input type="checkbox" data-effect="bgPulse"><span aria-hidden="true"></span></label>
+<label class="switch">Background Light<input type="checkbox" data-effect="bgLight"><span aria-hidden="true"></span></label>
+<label class="switch">Background Ripple<input type="checkbox" data-effect="bgRipple"><span aria-hidden="true"></span></label>
+<label class="switch">Background Motion<input type="checkbox" data-effect="bgMotion"><span aria-hidden="true"></span></label>
+<label class="switch">Background Shimmer<input type="checkbox" data-effect="bgShimmer"><span aria-hidden="true"></span></label>
+<label class="switch">Bokeh<input type="checkbox" data-effect="bgBokeh"><span aria-hidden="true"></span></label>
+<label class="switch">Light Rays<input type="checkbox" data-effect="bgRays"><span aria-hidden="true"></span></label>
+                </div>
+                {% endif %}
+            </details>
+        </section>
+        {% endif %}
+        {% endfor %}
         <section>
             <h2>Video</h2>
             <label for="format">Aspect ratio</label>
             <select id="format"><option value="916" selected>9:16 — Reels / Shorts</option><option value="169">16:9 — YouTube</option><option value="11">1:1 — Square</option></select>
             <label for="fps">Frame rate</label><select id="fps"><option value="30">30 FPS</option><option value="60" selected>60 FPS</option></select>
+            {% for key, spec in settings_groups['Export'].items() %}{{ design_field(key, spec) }}{% endfor %}
+            <label class="switch">Show safe zones (preview only)<input id="safeZones" type="checkbox"><span aria-hidden="true"></span></label>
             <label class="switch clip-switch">Export selected segment<input type="checkbox" id="clip"><span aria-hidden="true"></span></label>
             <div id="clipRange" class="range-grid" hidden>
                 <label>Start (seconds)<input id="start" type="number" step="0.01" min="0" value="0"></label>
@@ -94,6 +147,7 @@
             </div>
             <p class="muted" id="exportSummary"></p>
         </section>
+        <div class="button-row"><button id="testExport" type="button" class="secondary" disabled>Test export (8s)</button><button id="saveFrame" type="button" class="secondary" disabled>Save PNG frame</button></div>
         <button id="exportBtn" type="button" class="primary full" disabled>Export MP4</button>
         <div id="exportStatus" class="export-status" aria-live="polite">
             <progress id="exportProgress" max="1" value="0" hidden></progress>
