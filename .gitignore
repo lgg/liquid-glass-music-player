@@ -21,3 +21,8 @@ ENV/
 # OS-specific
 .DS_Store
 Thumbs.db 
+# Local projects and rendered media
+data/
+.venv/
+__pycache__/
+*.pyc

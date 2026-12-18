@@ -468,3 +468,12 @@ input[type="file"] { display: none; }
 #player-ui-glass.minimal-mode .player-controls {
     display: none;
 }
+/* Navigation is outside the original player scene. */
+.player-back,.player-toggle{position:fixed;z-index:10;color:#fff;background:#151515b3;border:1px solid #ffffff30;border-radius:999px;padding:.7rem 1rem;font:inherit;text-decoration:none;cursor:pointer;backdrop-filter:blur(16px)}
+.player-back{top:16px;left:16px}.player-toggle{bottom:16px;left:50%;transform:translateX(-50%)}
+.hide-player-ui .player-back,.hide-player-ui .player-toggle,.full-player .player-back,.full-player .player-toggle{opacity:0;pointer-events:none}
+#visual-container img[hidden],#noArtwork[hidden]{display:none}
+#noArtwork{font-size:4rem;color:#ffffff60}
+.info-title,.info-artist{overflow-wrap:anywhere;max-width:100%}
+@media(max-width:700px){#player-ui-glass.minimal-mode{flex-direction:column;min-width:0;width:90vw;max-width:90vw;min-height:0;height:auto;padding:2rem;gap:1rem}#player-ui-glass.minimal-mode #visual-container{width:clamp(150px,55vw,300px);height:clamp(150px,55vw,300px)}#player-ui-glass.minimal-mode #info-wrapper{align-items:center;text-align:center}#player-ui-glass.minimal-mode #audio-info{align-items:center}}
+@media(max-height:520px){#player-ui-glass{padding:1rem;gap:.45rem}#visual-container{width:min(34vh,200px);height:min(34vh,200px);margin:0}.info-title{font-size:1.2rem}#audio-info{margin-bottom:0}}

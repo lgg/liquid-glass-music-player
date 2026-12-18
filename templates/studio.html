@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Create video · Liquid Glass</title><link rel="stylesheet" href="{{ url_for('static', filename='studio.css') }}"></head>
+<body class="studio">
+<header class="studio-header"><a href="/" class="back">← New track</a><h1>Create video</h1><span class="header-mark" aria-hidden="true">♫</span></header>
+<main class="studio-layout">
+    <section class="preview-panel glass" aria-label="Video preview">
+        <div class="preview-top"><span>Preview</span><span class="muted" id="resolution">1080 × 1920</span></div>
+        <div class="canvas-wrap" id="canvasWrap"><canvas id="preview" aria-label="Music video preview"></canvas></div>
+        <div class="preview-controls">
+            <button type="button" class="secondary" id="previewPlay" aria-label="Play preview">▶</button>
+            <input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Preview position">
+            <output id="previewTime">00:00</output>
+        </div>
+        <audio id="previewAudio" preload="auto" src="{{ project.audio_url }}"></audio>
+        <p id="previewStatus" class="muted" role="status">Loading audio analysis…</p>
+    </section>
+    <aside class="settings glass" aria-label="Video settings">
+        <section>
+            <h2>Track</h2>
+            <input id="coverInput" type="file" accept="image/*" hidden>
+            <button type="button" id="chooseCover" class="secondary full">Change cover</button>
+            <label for="title">Title</label><input id="title" type="text" maxlength="150" value="{{ project.title }}">
+            <label for="artist">Artist</label><input id="artist" type="text" maxlength="150" value="{{ project.artist }}">
+        </section>
+        <section>
+            <h2>Style</h2>
+            <label for="preset">Preset</label>
+            <select id="preset">
+                <option value="classic">Classic</option><option value="liquid" selected>Liquid Pulse</option>
+                <option value="deep">Deep House</option><option value="club">Club</option>
+                <option value="spectrum">Spectrum</option><option value="custom">Custom</option>
+            </select>
+            <div class="effect-list">
+                <label class="switch">Bass Pulse<input type="checkbox" data-effect="pulse" checked><span aria-hidden="true"></span></label>
+                <label class="switch">Ambient Glow<input type="checkbox" data-effect="glow" checked><span aria-hidden="true"></span></label>
+                <label class="switch">Liquid Ripple<input type="checkbox" data-effect="ripple" checked><span aria-hidden="true"></span></label>
+                <label class="switch">Waveform<input type="checkbox" data-effect="waveform"><span aria-hidden="true"></span></label>
+                <label class="switch">Spectrum Aura<input type="checkbox" data-effect="spectrum"><span aria-hidden="true"></span></label>
+            </div>
+            <div class="inline-label"><label for="intensity">Intensity</label><output id="intensityValue">35%</output></div>
+            <input type="range" id="intensity" min="0" max="100" step="1" value="35">
+        </section>
+        <section>
+            <h2>Video</h2>
+            <label for="format">Aspect ratio</label>
+            <select id="format"><option value="916" selected>9:16 — Reels / Shorts</option><option value="169">16:9 — YouTube</option><option value="11">1:1 — Square</option></select>
+            <label for="fps">Frame rate</label><select id="fps"><option value="30">30 FPS</option><option value="60" selected>60 FPS</option></select>
+            <label class="switch clip-switch">Export selected segment<input type="checkbox" id="clip"><span aria-hidden="true"></span></label>
+            <div id="clipRange" class="range-grid" hidden>
+                <label>Start (seconds)<input id="start" type="number" step="0.01" min="0" value="0"></label>
+                <label>End (seconds)<input id="end" type="number" step="0.01" min="0"></label>
+            </div>
+            <p class="muted" id="exportSummary"></p>
+        </section>
+        <button id="exportBtn" type="button" class="primary full" disabled>Export MP4</button>
+        <div id="exportStatus" class="export-status" aria-live="polite">
+            <progress id="exportProgress" max="1" value="0" hidden></progress>
+            <p id="exportMessage" role="status"></p>
+            <button type="button" id="cancelBtn" class="secondary full" hidden>Cancel export</button>
+            <a id="download" class="primary full download" hidden>Download MP4</a>
+        </div>
+        <p id="error" class="error" role="alert"></p>
+    </aside>
+</main>
+<script id="project" type="application/json">{{ project|tojson }}</script>
+<script src="{{ url_for('static', filename='scene.js') }}"></script>
+<script src="{{ url_for('static', filename='studio.js') }}"></script>
+</body></html>
