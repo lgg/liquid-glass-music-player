@@ -195,6 +195,49 @@ class UpgradeBrowserTest(unittest.TestCase):
         finally:
             page.close()
 
+    def test_blending_and_signature_geometry(self):
+        page=self.browser.new_page()
+        try:
+            page.goto(self.url)
+            page.add_script_tag(path=str(Path(__file__).resolve().parents[1]/"static"/"scene.js"))
+            result=page.evaluate("""async keys=>{
+                const r=new MusicScene(document.createElement('canvas'),320,320);
+                const f=Array(60).fill(.8),ctx=r.ctx;
+                r.setAnalysis({fps:60,frames:Array.from({length:121},(_,i)=>Array(60).fill(i%30<3?220:55))});
+                const base={title:'',artist:'',duration:2,start:.5,end:1.5,intensity:100,design:{backgroundSource:'solid',backgroundColor:'#555555',backgroundBrightness:100,backgroundBlur:0,backgroundZoom:100}};
+                const snapshot=()=>ctx.getImageData(0,0,320,320).data;
+                function composite(design,effects){r.setConfig({...base,design:{...base.design,...design},effects});r.drawBackground(.7,f);r.drawNewEffects(.7,f);return snapshot();}
+                const modes=['source-over','screen','lighter','soft-light','overlay','lighten'],baseline=composite({},{});
+                const changes={},zero={};
+                for(const mode of modes){
+                    const d={bgRibbonsBlend:mode,bgRibbonsColor:'#d58b7a',bgRibbonsPalette:'custom',bgRibbonsOpacity:100};
+                    const visible=composite(d,{bgRibbons:true}),hidden=composite({...d,bgRibbonsOpacity:0},{bgRibbons:true});
+                    changes[mode]=visible.some((v,i)=>Math.abs(v-baseline[i])>1);
+                    zero[mode]=hidden.every((v,i)=>v===baseline[i]);
+                }
+                const stack=Object.fromEntries(keys.map(k=>[k,true])),style={backgroundSource:'black'};
+                for(const k of keys){style[k+'Blend']='lighter';style[k+'Opacity']=100;}
+                const stacked=composite(style,stack);let blown=0,sum=0;
+                for(let p=0;p<stacked.length;p+=4){if(stacked[p]>250&&stacked[p+1]>250&&stacked[p+2]>250)blown++;sum+=stacked[p]+stacked[p+1]+stacked[p+2];}
+                const markCanvas=document.createElement('canvas');markCanvas.width=markCanvas.height=20;
+                const m=markCanvas.getContext('2d');m.fillStyle='#ff0033';m.fillRect(3,3,14,14);
+                await r.setMark(markCanvas.toDataURL());
+                const mark={backgroundSource:'black',showCard:false,coverSize:50,markMode:'image',markSize:10,markX:90,markY:10,markOpacity:100};
+                const drawMark=scale=>{r.setConfig({...base,effects:{},design:{...mark,cardScale:scale}});r.draw(1);return ctx.getImageData(268,12,44,44).data;};
+                const a=drawMark(65),b=drawMark(100);
+                const isolated=a.every((v,i)=>v===b[i])&&a.some((v,i)=>i%4===0&&v===255);
+                return {changes,zero,blown:blown/(320*320),sum,isolated,state:ctx.globalCompositeOperation,alpha:ctx.globalAlpha};
+            }""",list(NEW_EFFECTS))
+            self.assertTrue(all(result["changes"].values()),result)
+            self.assertTrue(all(result["zero"].values()),result)
+            self.assertLess(result["blown"],.05,result)
+            self.assertGreater(result["sum"],0)
+            self.assertTrue(result["isolated"],result)
+            self.assertEqual(result["state"],"source-over")
+            self.assertEqual(result["alpha"],1)
+        finally:
+            page.close()
+
     def test_manual_grid_and_static_response(self):
         page=self.browser.new_page()
         try:
@@ -277,7 +320,7 @@ class UpgradeBrowserTest(unittest.TestCase):
                               "backgroundZoom":100,"glassMode":"refract","resolution":"custom",
                               "customWidth":256,"customHeight":384,"transport":"png","videoSpeed":125,
                               "videoOffset":.1,"progressReference":"clip","markMode":"text","markText":"Mark",
-                              "titleItalic":True,"visualFadeIn":.05},"effects":{"bgRibbons":True}}
+                              "titleItalic":True,"visualFadeIn":.05,"visualFadeOut":.05,"audioFadeIn":.12,"audioFadeOut":.12},"effects":{"bgRibbons":True}}
             doc={"version":1,"settings":config}
             saved=page.request.post(self.url+"/api/presets",data={"name":"Video style","document":doc})
             self.assertTrue(saved.ok,saved.text())
@@ -335,8 +378,9 @@ class UpgradeBrowserTest(unittest.TestCase):
                 for(const [w,h] of [[1080,1920],[2160,3840]])for(const fps of [30,60]){
                     const scene=new MusicScene(document.createElement('canvas'),w,h);
                     scene.setConfig({title:'Thin text / dark gradient',artist:'Studio',duration:2,intensity:50,
-                        effects:Object.fromEntries(keys.map(k=>[k,true])),
+                        effects:Object.fromEntries([...keys,'bgPulse','bgRipple','bgMotion','bgShimmer','bgBokeh','bgRays','pulse','ripple','coverLight','spectrum','waveform'].map(k=>[k,true])),
                         design:{backgroundSource:'video',backgroundBrightness:45,backgroundBlur:2,glassMode:'refract'}});
+                    scene.setAnalysis({fps:60,frames:Array.from({length:121},(_,i)=>Array.from({length:60},(_,j)=>j<4?(i%30<4?255:50):128)),tempo:{bpm:120,beats:[0,.5,1,1.5,2],ordinals:[0,1,2,3,4]},musicalArc:{envelope:[.2,1]}});
                     await scene.setVideo(url);
                     const baselineRSS=await window.measureRSS(),start=performance.now();
                     for(let i=0;i<2;i++)await scene.drawAt(.2+i/fps);
@@ -345,7 +389,7 @@ class UpgradeBrowserTest(unittest.TestCase):
                     const transport=[];
                     const sample=document.createElement('canvas');sample.width=256;sample.height=256;
                     const sc=sample.getContext('2d',{willReadFrequently:true});
-                    const crop=im=>{sc.drawImage(im,Math.round(w*.32),Math.round(h*.32),256,256,0,0,256,256);return sc.getImageData(0,0,256,256).data;};
+                    const crop=im=>{const out=new Uint8ClampedArray(256*256*4*3);let i=0;for(const [x,y] of [[.10,.10],[.32,.32],[.45,.62]]){sc.drawImage(im,Math.round(w*x),Math.round(h*y),256,256,0,0,256,256);out.set(sc.getImageData(0,0,256,256).data,i++*256*256*4);}return out;};
                     const reference=crop(scene.canvas);
                     for(const mime of ['image/jpeg','image/png']){
                         const before=performance.now(),data=scene.canvas.toDataURL(mime,.96);
@@ -356,7 +400,7 @@ class UpgradeBrowserTest(unittest.TestCase):
                     }
                     results.push({w,h,fps,drawMs:draw,decodeMs:scene.decodeMs,opticsMs:scene.opticsMs,
                         canvasBytes:w*h*4,baselineRSS,sampledRSS,backend:scene.opticsBackendUsed,comparison:scene.opticsChoice,transport});
-                    await scene.setVideo(null);
+                    scene.dispose();
                 }
                 const gl=document.createElement('canvas').getContext('webgl2');
                 return {cases:results,webgl2Available:!!gl};
@@ -382,6 +426,13 @@ class UpgradeBrowserTest(unittest.TestCase):
             spectrum=np.abs(np.fft.rfft(samples*np.hanning(len(samples))))
             freqs=np.fft.rfftfreq(len(samples),1/24000)
             self.assertGreater(spectrum[(freqs>1400)&(freqs<1600)].max(),10*spectrum[(freqs>2900)&(freqs<3100)].max())
+            # Measure the steady 1500 Hz music component, not varying kick energy.
+            def amplitude(segment):
+                return abs(np.dot(segment,np.exp(-2j*np.pi*1500*np.arange(len(segment))/24000)))/len(segment)
+            middle=amplitude(samples[4200:4800])
+            self.assertGreater(middle,.01)
+            self.assertLess(amplitude(samples[:600]),middle*.5)
+            self.assertLess(amplitude(samples[-600:]),middle*.5)
             self.assertTrue((output.parent/"render-profile.json").is_file())
             recorded=json.loads((output.parent/"render-profile.json").read_text())
             self.assertGreater(recorded["peak_process_tree_rss_bytes"],0)

@@ -21,3 +21,5 @@ This follow-up addresses the gaps identified after PR #5. The original issue rem
 Automated acceptance is valid only for the exact green PR head and verified merged tree. The CI log is the source of measured benchmark results. Do not equate browser capability with accelerated performance.
 
 The first hosted run exercised actual shader sampling and found a visual regression: bass rings started behind the artwork. Ring expansion now begins near the bevel and moves outward faster, without fabricating a beat. The next SHA also adds touch/fullscreen/preset isolation, media collection, stale draft protection and additional source timing/RSS coverage.
+
+Final visual/workflow audit distinguishes velvet folds, curved particle trails and narrow moving sweep beams, releases detached scene resources, and stages fonts together with media. The combined-effect test checks all six compositing modes, zero opacity, additive brightness and opacity-state isolation; logo geometry is checked independently of card scale. The full-HD/4K benchmark uses strong synthetic audio features with both existing and new effects, and audio fade validation measures the 1500 Hz source component.

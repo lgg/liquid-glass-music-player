@@ -370,12 +370,15 @@
         if(!ready)return;
         const c=config();if(c.design.resolution==='custom'&&c.design.customWidth*c.design.customHeight>4096*2160)throw new Error('Custom resolution exceeds the pixel limit.');
         const [w,h]=outputSize(c),target=document.createElement('canvas'),scene=new window.MusicScene(target,w,h);
-        scene.setConfig(c);scene.setAnalysis(renderer.analysis);
-        await Promise.all([scene.setCover(coverUrl),scene.setBackground(backgroundUrl),scene.setVideo(assetURL(assets.video)),scene.setMark(assetURL(assets.mark))]);
-        await ensureFonts(c,scene);await scene.drawAt(audio.currentTime);
-        const blob=await new Promise(resolve=>target.toBlob(resolve,'image/png'));
-        if(!blob)throw new Error('Unable to save frame.');
-        scene.clearVideo();downloadBlob(blob,'liquid-glass-frame.png');$('settingsMessage').textContent='PNG frame saved.';
+        try{
+            scene.setConfig(c);scene.setAnalysis(renderer.analysis);
+            const media=await Promise.allSettled([scene.setCover(coverUrl),scene.setBackground(backgroundUrl),scene.setVideo(assetURL(assets.video)),scene.setMark(assetURL(assets.mark))]);
+            const failure=media.find(result=>result.status==='rejected');if(failure)throw failure.reason;
+            await ensureFonts(c,scene);await scene.drawAt(audio.currentTime);
+            const blob=await new Promise(resolve=>target.toBlob(resolve,'image/png'));
+            if(!blob)throw new Error('Unable to save frame.');
+            downloadBlob(blob,'liquid-glass-frame.png');$('settingsMessage').textContent='PNG frame saved.';
+        }finally{scene.dispose();}
     }));
 
     // Configuration snapshots are coalesced after the last edit; large media are references.
@@ -412,17 +415,22 @@
     }
     async function restoreSnapshot(state){
         restoring=true;
+        const aside=document.querySelector('.settings');aside.inert=true;aside.setAttribute('aria-busy','true');
+        const staged=new window.MusicScene(document.createElement('canvas'),1,1);
         try{
             const c=state.config;
-            await ensureFonts(c);
             const nextAssets={...c.assets},nextCover=assetURL(nextAssets.cover)||project.cover_url,nextBackground=assetURL(nextAssets.background)||project.background_url;
-            if(!same(assets,nextAssets)){
-                const staged=new window.MusicScene(document.createElement('canvas'),1,1);
-                try{await Promise.all([staged.setCover(nextCover),staged.setBackground(nextBackground),staged.setVideo(assetURL(nextAssets.video)),staged.setMark(assetURL(nextAssets.mark))]);}
-                catch(e){staged.clearVideo();throw e;}
+            const changed=!same(assets,nextAssets);
+            const tasks=[ensureFonts(c,staged)];
+            if(changed)tasks.push(staged.setCover(nextCover),staged.setBackground(nextBackground),staged.setVideo(assetURL(nextAssets.video)),staged.setMark(assetURL(nextAssets.mark)));
+            const results=await Promise.allSettled(tasks),failure=results.find(result=>result.status==='rejected');
+            if(failure)throw failure.reason;
+            if(changed){
                 renderer.clearVideo();renderer.cover=staged.cover;renderer.backgroundImage=staged.backgroundImage;
                 renderer.video=staged.video;renderer.videoURL=staged.videoURL;renderer.mark=staged.mark;
+                staged.video=null;staged.videoURL=null;
             }
+            renderer.fontFaces=staged.fontFaces;
             assets=nextAssets;coverUrl=nextCover;backgroundUrl=nextBackground;
             for(const input of designInputs){const value=c.design[input.dataset.design];if(input.type==='checkbox')input.checked=!!value;else if(value!==undefined)input.value=value;}
             for(const [k,v] of Object.entries(c.layout)){const input=$(k);if(input.type==='checkbox')input.checked=v;else input.value=v;}
@@ -432,7 +440,7 @@
             $('clip').checked=state.clip;$('preset').value=state.preset||'custom';
             $('safeZones').checked=!!state.safeZones;prePreset=null;
             resize();refresh();
-        }finally{restoring=false;}
+        }catch(e){fontSignature='';throw e;}finally{staged.dispose();aside.inert=false;aside.removeAttribute('aria-busy');restoring=false;}
     }
     async function historyMove(reverse){
         if(busy||coverBusy||settingsBusy||restoring)return;
