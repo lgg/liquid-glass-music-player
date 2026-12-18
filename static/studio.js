@@ -199,6 +199,8 @@
             }else returnToPresetBase();
         }
         refresh();
+        // Unlike slider drags, discrete preset choices must be individually undoable.
+        commitHistory();
     });
     for(const input of [...Object.values(effectInputs),$('intensity')]) input.addEventListener('input',()=>{$('preset').value='custom';refresh();});
     for(const k of effects){

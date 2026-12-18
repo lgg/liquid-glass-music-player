@@ -152,10 +152,20 @@ class UpgradeBrowserTest(unittest.TestCase):
             def select(name):
                 page.locator("#preset").select_option(name)
             def wait_draft(name,source):
-                page.wait_for_function("""async ({api,name,source})=>{
-                    const r=await fetch(api+'/draft'),d=await r.json();
-                    return d?.preset===name&&(source===null?d.presetBase===null:d.presetBase?.backgroundSource===source);
-                }""",arg={"api":api,"name":name,"source":source},timeout=15000,polling=200)
+                deadline=time.monotonic()+15
+                while time.monotonic()<deadline:
+                    response=page.request.get(api+"/draft")
+                    self.assertTrue(response.ok,response.text())
+                    saved=response.json()
+                    if saved and saved.get("preset")==name:
+                        base=saved.get("presetBase")
+                        if (source is None and base is None) or (base and base.get("backgroundSource")==source):
+                            if base:
+                                for key,value in baseline.items():
+                                    self.assertEqual(base[key],source if key=="backgroundSource" else value,key)
+                            return
+                    page.wait_for_timeout(200)
+                self.fail("Draft did not persist expected preset/baseline: "+str(saved))
             def check_baseline(expected):
                 for key,value in expected.items():
                     self.assertEqual(page.locator("#design-"+key).input_value(),str(value),key)
