@@ -129,10 +129,10 @@
             this.fontFaces=faces;this.cachedLayout=null;
         }
         setConfig(config) {
-            const previous=this.design();
+            const previous=this.design(),previousOutputWidth=this.config.outputWidth;
             this.config=config;this.cachedLayout=null;
             const next=this.design();
-            if(['backgroundSource','backgroundColor','backgroundColor2','backgroundFit','backgroundBlur','backgroundBrightness','backgroundSaturation','backgroundAlignX','backgroundAlignY'].some(k=>previous[k]!==next[k]))this.makeBackground();
+            if((next.backgroundFit==='original'&&previousOutputWidth!==config.outputWidth)||['backgroundSource','backgroundColor','backgroundColor2','backgroundFit','backgroundBlur','backgroundBrightness','backgroundSaturation','backgroundAlignX','backgroundAlignY'].some(k=>previous[k]!==next[k]))this.makeBackground();
         }
         async setBackground(url){
             if(!url){this.backgroundImage=null;this.makeBackground();return;}

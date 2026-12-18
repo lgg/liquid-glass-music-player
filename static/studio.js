@@ -21,6 +21,8 @@
     const initialDesign=readDesign();
     const newPresets=new Set(["velvet","intimate","glass","midnight"]);
     const presetManaged=Object.keys(initialDesign).filter(k=>["glassMode","edgeHighlight","fresnel","backgroundSource"].includes(k)||effects.some(e=>k.startsWith(e)&&k!==e));
+    // New built-ins temporarily overlay a subset of the existing style. This
+    // baseline is editor state, not part of an exported/named custom style.
     let prePreset=null;
     let settingsBusy=false;
     const audio=$('previewAudio'),canvas=$('preview');
@@ -82,6 +84,33 @@
     function setDesign(key,value){
         const input=$('design-'+key);if(!input)return;
         if(input.type==='checkbox')input.checked=!!value;else input.value=value;
+    }
+    function managedDesign(source=readDesign()){
+        return Object.fromEntries(presetManaged.map(k=>[k,Object.hasOwn(source,k)?source[k]:initialDesign[k]]));
+    }
+    function restoredPresetBase(state){
+        if(state.presetBase&&typeof state.presetBase==='object')return managedDesign(state.presetBase);
+        // Drafts from before baseline persistence cannot recover overridden values.
+        // Fall back to the original defaults, retaining a non-overridden source.
+        if(newPresets.has(state.preset)){
+            const base=managedDesign(initialDesign),source=state.config.design.backgroundSource;
+            if(state.preset!=='midnight'||source!=='black')base.backgroundSource=source;
+            return base;
+        }
+        return null;
+    }
+    function setBackgroundSource(source){
+        setDesign('backgroundSource',source);
+        if(prePreset)prePreset.backgroundSource=source;
+    }
+    function returnToPresetBase(){
+        if(!prePreset)return;
+        for(const [key,value] of Object.entries(prePreset)){
+            // A referenced asset may have been removed while a draft was closed.
+            const available=key!=='backgroundSource'||(value!=='video'||!!assets.video)&&(value!=='image'||!!backgroundUrl);
+            setDesign(key,available?value:'cover');
+        }
+        prePreset=null;
     }
     let fontSignature='',fontPromise=null;
     async function ensureFonts(c,scene=renderer){
@@ -161,13 +190,13 @@
             $('intensity').value=value[0];
             effects.forEach(k=>{effectInputs[k].checked=value[1].includes(k);delete overrides[k];});
             if(newPresets.has($('preset').value)){
-                if(!prePreset)prePreset=Object.fromEntries(presetManaged.map(k=>[k,readDesign()[k]]));
+                if(!prePreset)prePreset=managedDesign();
                 for(const key of presetManaged)setDesign(key,key==='backgroundSource'?prePreset[key]:initialDesign[key]);
                 $('design-glassMode').value='refract';$('design-edgeHighlight').value=35;$('design-fresnel').value=45;
                 if($('preset').value==='midnight')$('design-backgroundSource').value='black';
                 for(const k of value[1]){ $('design-'+k+'Palette').value='custom';$('design-'+k+'Color').value=$('preset').value==='velvet'?'#dca482':$('preset').value==='intimate'?'#bfa3dd':'#b0c9ed';}
                 if($('preset').value==='glass')$('design-bgRingsSource').value='beat';
-            }else if(prePreset){for(const [key,value] of Object.entries(prePreset))setDesign(key,value);prePreset=null;}
+            }else returnToPresetBase();
         }
         refresh();
     });
@@ -183,7 +212,7 @@
     for(const id of ['title','artist','fps','clip','start','end','titlePosition','artistPosition',
         'progressPosition','showTimestamps','timestampSize','waveformPosition','waveformHeight',
         'waveformThickness','waveformOpacity']) $(id).addEventListener('input',refresh);
-    for(const input of designInputs)input.addEventListener('input',()=>{if(prePreset&&input.dataset.design==='backgroundSource')prePreset.backgroundSource=input.value;$('preset').value='custom';if(['resolution','customWidth','customHeight'].includes(input.dataset.design))resize();refresh();});
+    for(const input of designInputs)input.addEventListener('input',()=>{if(input.dataset.design==='backgroundSource')setBackgroundSource(input.value);$('preset').value='custom';if(['resolution','customWidth','customHeight'].includes(input.dataset.design))resize();refresh();});
     $('safeZones').addEventListener('change',()=>{drawPreview();scheduleHistory();});
     $('format').addEventListener('change',()=>{resize();refresh();});
     $('chooseCover').addEventListener('click',()=>$('coverInput').click());
@@ -275,7 +304,7 @@
             const file=$(input).files[0];$(input).value='';if(!file)return;
             settingsAction(async()=>{
                 const result=await uploadAsset(kind,file);
-                if(kind==='video'){await renderer.setVideo(result.url);$('design-backgroundSource').value='video';}
+                if(kind==='video'){await renderer.setVideo(result.url);setBackgroundSource('video');}
                 else{await renderer.setMark(result.url);$('design-markMode').value='image';}
                 assets[kind]=result.asset;refresh();$('settingsMessage').textContent='Media linked.';
             });
@@ -291,7 +320,7 @@
     $('backgroundInput').addEventListener('change',()=>{
         const file=$('backgroundInput').files[0];$('backgroundInput').value='';
         if(!file)return;
-        settingsAction(async()=>{await uploadBackground(file);$('design-backgroundSource').value='image';refresh();});
+        settingsAction(async()=>{await uploadBackground(file);setBackgroundSource('image');refresh();});
     });
     async function makeDocument(includeTrack=false){
         const style=config(),track=includeTrack?{title:style.title,artist:style.artist}:null;
@@ -317,7 +346,7 @@
         for(const kind of ['video','mark'])if(style.assets?.[kind])c.assets[kind]=style.assets[kind];
         for(const key of ['design','layout','effects','effectIntensities','format','fps','intensity'])c[key]=style[key];
         if(applyTrack&&doc.track){c.title=doc.track.title;c.artist=doc.track.artist;}
-        next.preset='custom';
+        next.preset='custom';next.presetBase=null;
         await restoreSnapshot(next);commitHistory();scheduleDraft();
         $('settingsMessage').textContent=warnings.length?warnings.join(' '):'Settings applied.';
     }
@@ -385,7 +414,7 @@
     let past=[],future=[],current=null,historyTimer,draftTimer,restoring=false,draftEnabled=true,dragging=false;
     document.addEventListener('pointerdown',e=>{if(e.target.type==='range'&&e.target.id!=='seek'){commitHistory();dragging=true;}});
     for(const event of ['pointerup','pointercancel'])document.addEventListener(event,()=>{if(dragging){dragging=false;commitHistory();scheduleDraft();}});
-    const snapshot=()=>({config:config(),clip:$('clip').checked,preset:$('preset').value,safeZones:$('safeZones').checked});
+    const snapshot=()=>({config:config(),clip:$('clip').checked,preset:$('preset').value,safeZones:$('safeZones').checked,presetBase:prePreset?{...prePreset}:null});
     const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
     function historyButtons(){$('undo').disabled=!past.length;$('redo').disabled=!future.length;}
     function commitHistory(){
@@ -438,7 +467,7 @@
             Object.assign(overrides,c.effectIntensities);
             for(const k of ['title','artist','format','fps','intensity','start','end'])$(k).value=c[k];
             $('clip').checked=state.clip;$('preset').value=state.preset||'custom';
-            $('safeZones').checked=!!state.safeZones;prePreset=null;
+            $('safeZones').checked=!!state.safeZones;prePreset=restoredPresetBase(state);
             resize();refresh();
         }catch(e){fontSignature='';throw e;}finally{staged.dispose();aside.inert=false;aside.removeAttribute('aria-busy');restoring=false;}
     }
@@ -465,6 +494,7 @@
             await renderer.setCover(project.cover_url);delete assets.cover;coverUrl=project.cover_url;
             $('title').value=project.title;$('artist').value=project.artist;
         }else if(group==='style'){
+            returnToPresetBase();
             $('preset').value='liquid';$('intensity').value=presets.liquid[0];
             for(const k of effects){effectInputs[k].checked=presets.liquid[1].includes(k);delete overrides[k];}
             prePreset=null;
@@ -480,6 +510,7 @@
                 $('clip').checked=false;$('safeZones').checked=false;
             }
             if(group==='Background'){
+                setBackgroundSource(initialDesign.backgroundSource);
                 for(const k of effects.filter(k=>k.startsWith('bg'))){effectInputs[k].checked=false;delete overrides[k];}
             }
         }

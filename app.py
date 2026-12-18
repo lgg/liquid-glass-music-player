@@ -17,7 +17,7 @@ from flask import Flask, abort, jsonify, render_template, request, send_from_dir
 
 from analysis import MAX_SECONDS, analyze_file
 from render import FORMATS, Cancelled, render_video
-from settings import GROUPS, BACKGROUND_EFFECTS, NEW_EFFECTS, normalize_design, system_fonts, font_manifest
+from settings import GROUPS, FIELDS, BACKGROUND_EFFECTS, NEW_EFFECTS, normalize_design, system_fonts, font_manifest
 
 app = Flask(__name__)
 app.config.update(MAX_CONTENT_LENGTH=300 * 1024 * 1024,
@@ -28,6 +28,9 @@ JOBS = {}
 ACTIVE_UPLOADS = set()
 EFFECTS = ("pulse", "glow", "ripple", "waveform", "spectrum",
            "coverLight", "shimmer", "coverRipple", "coverMotion", *BACKGROUND_EFFECTS)
+# These are the controls the built-in visual presets temporarily override.
+PRESET_MANAGED = tuple(key for key in FIELDS if key in ("glassMode", "edgeHighlight", "fresnel", "backgroundSource")
+                       or any(key.startswith(effect) and key != effect for effect in EFFECTS))
 COVER_POSITIONS = ("coverTop", "coverCenter", "coverBottom")
 TEXT_POSITIONS = ("original", "above", *COVER_POSITIONS)
 PROGRESS_POSITIONS = ("original", "belowCover", *COVER_POSITIONS)
@@ -378,6 +381,21 @@ def upload_asset(project_id, kind):
             ACTIVE_UPLOADS.discard(project_id)
 
 
+def validate_preset_base(raw, assets, path):
+    """Draft-only baseline for restoring legacy style after a new built-in."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid preset baseline.")
+    normalized, _ = normalize_design({key: value for key, value in raw.items() if key in PRESET_MANAGED})
+    base = {key: normalized[key] for key in PRESET_MANAGED}
+    if base["backgroundSource"] == "video" and not assets.get("video"):
+        base["backgroundSource"] = "cover"
+    if base["backgroundSource"] == "image" and not assets.get("background") and not (path/"background.png").is_file():
+        base["backgroundSource"] = "cover"
+    return base
+
+
 @app.route("/api/projects/<project_id>/draft",methods=["GET","PUT","DELETE"])
 def draft(project_id):
     path=project_path(project_id)
@@ -391,6 +409,8 @@ def draft(project_id):
             saved=read_json(file)
             config=validate_config(saved["config"],read_json(path/"metadata.json"))
             saved["config"]=config
+            # Missing baseline in older drafts is handled by the editor defaults.
+            saved["presetBase"]=validate_preset_base(saved.get("presetBase"),config["assets"],path)
             return jsonify(saved)
         if request.method=="DELETE":
             raw=request.get_json(silent=True) or {}
@@ -409,6 +429,7 @@ def draft(project_id):
             raw=request.get_json(silent=True)
             metadata=read_json(path/"metadata.json")
             config=validate_config(raw.get("config"),metadata)
+            preset_base=validate_preset_base(raw.get("presetBase"),config["assets"],path)
             position=float(raw.get("position",0))
             if not math.isfinite(position) or not 0<=position<=metadata["duration"]+.1:
                 raise ValueError("Invalid preview position.")
@@ -426,7 +447,7 @@ def draft(project_id):
             if not file.exists() and sum(1 for p in root().glob("*/draft.json"))>=10:
                 return jsonify(error="Ten saved drafts maximum. Discard an old draft."),409
             temp=path/"draft.tmp"
-            write_json(temp,{"config":config,"position":position,"clip":bool(raw.get("clip")),"preset":str(raw.get("preset","custom"))[:40],"safeZones":bool(raw.get("safeZones")),"revision":revision})
+            write_json(temp,{"config":config,"position":position,"clip":bool(raw.get("clip")),"preset":str(raw.get("preset","custom"))[:40],"safeZones":bool(raw.get("safeZones")),"presetBase":preset_base,"revision":revision})
             temp.replace(file)
             return jsonify(status="saved")
         except (AttributeError,TypeError,ValueError) as exc:
