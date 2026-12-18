@@ -308,6 +308,9 @@ def asset_media(asset):
         path = asset_path(asset)
     except ValueError:
         abort(404)
+    with LOCK:
+        if path.is_file() and time.time()-path.stat().st_mtime>3600:
+            os.utime(path, None)
     return send_from_directory(path.parent, path.name, mimetype={".webm":"video/webm",".mp4":"video/mp4",".png":"image/png"}[path.suffix], max_age=0)
 
 
@@ -331,7 +334,7 @@ def upload_asset(project_id, kind):
         if kind=="video":
             data=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(source)],timeout=30))
             video=next((x for x in data.get("streams",[]) if x.get("codec_type")=="video" and not x.get("disposition",{}).get("attached_pic")),None)
-            duration=float(data.get("format",{}).get("duration",0))
+            duration=float(video.get("duration") if video and video.get("duration") not in (None,"N/A","") else data.get("format",{}).get("duration",0)) if video else 0
             fmt=data.get("format",{}).get("format_name","")
             if not video or not math.isfinite(duration) or not 0<duration<=MAX_SECONDS or not any(x in fmt.split(",") for x in ("mp4","webm")):
                 raise ValueError("Choose a valid MP4 or WebM, at most 20 minutes.")
@@ -354,7 +357,7 @@ def upload_asset(project_id, kind):
                 dest=dest.with_suffix(".webm")
                 ffmpeg(*basic,"-vf","pad=ceil(iw/2)*2:ceil(ih/2)*2",
                        "-c:v","libvpx-vp9","-deadline","good","-cpu-used","4","-row-mt","1","-crf","18","-b:v","0",
-                       "-pix_fmt","yuv420p","-fs",str(250*1024**2),dest,timeout=900)
+                       "-pix_fmt","yuv420p","-fps_mode","passthrough","-fs",str(250*1024**2),dest,timeout=900)
                 if not browser_decodes_video(dest):
                     raise ValueError("The normalized video is not browser-decodable.")
             d=float(json.loads(subprocess.check_output(["ffprobe","-v","error","-show_format","-of","json",str(dest)],timeout=30))["format"]["duration"])
@@ -390,6 +393,16 @@ def draft(project_id):
             saved["config"]=config
             return jsonify(saved)
         if request.method=="DELETE":
+            raw=request.get_json(silent=True) or {}
+            seq=raw.get("revision")
+            tombstone=path/"draft-discard.json"
+            if type(seq) is not int or seq<0:
+                seq=int(time.time()*1000)
+            if file.exists():
+                seq=max(seq,read_json(file).get("revision",0))
+            if tombstone.exists():
+                seq=max(seq,read_json(tombstone).get("revision",0))
+            write_json(tombstone,{"revision":seq})
             file.unlink(missing_ok=True)
             return jsonify(status="discarded")
         try:
@@ -402,6 +415,9 @@ def draft(project_id):
             revision = raw.get("revision", 0)
             if type(revision) is not int or revision < 0:
                 raise ValueError("Invalid draft revision.")
+            tombstone=path/"draft-discard.json"
+            if revision and tombstone.exists() and read_json(tombstone).get("revision",0)>=revision:
+                return jsonify(status="discarded")
             if file.exists() and revision and read_json(file).get("revision", 0) > revision:
                 return jsonify(status="superseded")
             lease_assets(path, config["assets"].values())

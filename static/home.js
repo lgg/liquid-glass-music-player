@@ -60,4 +60,23 @@
         document.body.classList.remove('dropping');
     });
 })();
-try{const items=JSON.parse(localStorage.getItem('liquid-glass-drafts')||'[]').filter(p=>/^[a-f0-9]{32}$/.test(p.id));if(items.length){document.getElementById('savedDrafts').hidden=false;for(const item of items){const a=document.createElement('a');a.href='/studio/'+item.id;a.textContent=item.title;const p=document.createElement('p');p.append(a);document.getElementById('draftLinks').append(p);}}}catch(_){}
+// Verify saved links rather than exposing another browser's project list.
+(async()=>{
+    try{
+        const key='liquid-glass-drafts',items=JSON.parse(localStorage.getItem(key)||'[]').filter(p=>/^[a-f0-9]{32}$/.test(p.id));
+        const retained=[];
+        for(const item of items){
+            try{
+                const response=await fetch('/api/projects/'+item.id+'/draft');
+                if(response.status===404)continue;
+                if(!response.ok){retained.push(item);continue;}
+                const draft=await response.json();
+                retained.push(item);
+                const a=document.createElement('a');a.href='/studio/'+item.id;a.textContent=draft?.config?.title||item.title+(draft?'':' (recent project)');
+                const p=document.createElement('p');p.append(a);document.getElementById('draftLinks').append(p);
+                document.getElementById('savedDrafts').hidden=false;
+            }catch(_){retained.push(item);}
+        }
+        localStorage.setItem(key,JSON.stringify(retained));
+    }catch(_){}
+})();

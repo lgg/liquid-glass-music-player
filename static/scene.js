@@ -118,7 +118,13 @@
                     const font=new FontFace(face.alias,'url(data:font/ttf;base64,'+face.data+')',{weight:face.weight,style:face.italic?'italic':'normal'});
                     loadedFonts.set(id,font.load().then(f=>{document.fonts.add(f);return f;}).catch(e=>{loadedFonts.delete(id);throw e;}));
                 }
-                await loadedFonts.get(id);
+                const promise=loadedFonts.get(id);await promise;
+                loadedFonts.delete(id);loadedFonts.set(id,promise);
+            }
+            const keep=new Set(Object.values(faces).map(face=>face.alias+'|'+face.weight+'|'+face.italic));
+            for(const [id,promise] of loadedFonts){
+                if(loadedFonts.size<=24)break;
+                if(!keep.has(id)){loadedFonts.delete(id);promise.then(font=>document.fonts.delete(font)).catch(()=>{});}
             }
             this.fontFaces=faces;this.cachedLayout=null;
         }
@@ -250,7 +256,7 @@
             this.response('bgRings',t);
             const events=this.responseCache?.bgRings?.events||[];
             const speed=(this.design().bgRingsSpeed??40)/100;
-            const life=clamp(1.6/Math.max(.25,speed),.8,5);
+            const life=clamp(.9/Math.max(.25,speed),.65,3.2);
             // Binary-search time-indexed triggers, then draw only active pulses.
             let lo=0,hi=events.length;
             while(lo<hi){const mid=(lo+hi)>>1;if(events[mid].time<t-life)lo=mid+1;else hi=mid;}
@@ -322,7 +328,7 @@
             const base=this.effectStrength(key);if(!base)return 0;
             const response=this.response(key,t);
             if(response===null)return base*this.arc(t)*legacy;
-            const ambient=({coverMotion:.65,bgMotion:.65,bgBokeh:.30,shimmer:.28,bgShimmer:.25,bgRays:.23})[key]??0;
+            const ambient=({coverMotion:.65,bgMotion:.65,bgBokeh:.30,shimmer:.28,bgShimmer:.25,bgRays:.23,spectrum:.15})[key]??0;
             return base*this.arc(t)*(ambient+(1-ambient)*response);
         }
         blendAlpha(key,value){
@@ -467,12 +473,29 @@
             const pulseMargin=a.artSize*pulse*.045/2;
             let left=a.ax-pulseMargin,right=a.ax+a.artSize+pulseMargin,top=a.ay-pulseMargin,bottom=a.ay+a.artSize+pulseMargin;
             if(spectrumStrength>0){
-                const signal=this.originalResponse('spectrum')?Math.max(...f.slice(4,28)):1;
+                const signal=this.originalResponse('spectrum')?Math.max(...f.slice(4,28)):(this.response('spectrum',t)??0);
                 const margin=a.unit*.008+a.artSize*.013*spectrumStrength+signal*spectrumStrength*a.unit*.032+a.unit*.00125;
                 left=Math.min(left,a.ax-margin);right=Math.max(right,a.ax+a.artSize+margin);
                 top=Math.min(top,a.ay-margin);bottom=Math.max(bottom,a.ay+a.artSize+margin);
             }
-            const b={left:Math.min(left,a.bounds.left),right:Math.max(right,a.bounds.right),top:Math.min(top,a.bounds.top),bottom:Math.max(bottom,a.bounds.bottom)};
+            const b={left,right,top,bottom};
+            const include=(l,r,t,bottom)=>{b.left=Math.min(b.left,l);b.right=Math.max(b.right,r);b.top=Math.min(b.top,t);b.bottom=Math.max(b.bottom,bottom);};
+            if(d.showCard&&d.cardOpacity>0)include(a.cx-a.cardW/2,a.cx+a.cardW/2,a.cy-a.cardH/2,a.cy+a.cardH/2);
+            for(const row of a.placed){
+                if(row.kind==='wave'){
+                    const mod=(this.response('waveform',t)??1)*this.arc(t),center=row.y+row.height/2;
+                    const values=f.slice(28,60).map(v=>center+(v-.5)*row.amplitude*mod);
+                    include(row.x-row.lineWidth/2,row.x+row.width+row.lineWidth/2,Math.min(...values)-row.lineWidth/2,Math.max(...values)+row.lineWidth/2);
+                }else if(row.kind==='progress'){
+                    const width=row.width*d.barWidth/100,x=row.x+(row.width-width)/2;
+                    include(x,x+width,row.y,row.y+row.height);
+                }else{
+                    const c=this.ctx;c.save();typography(c,d,row.kind,row.size);
+                    const width=Math.max(...row.lines.map(line=>c.measureText(line).width));c.restore();
+                    const x=row.align==='left'?row.x:row.x+(row.width-width)/2;
+                    include(x,x+width,row.y,row.y+row.height);
+                }
+            }
             const delta=(mode,lo,hi,size,offset)=>mode==='center'?size/2+offset-(lo+hi)/2:mode==='left'||mode==='top'?offset-lo:mode==='right'||mode==='bottom'?size+offset-hi:0;
             const dx=delta(d.alignX,b.left,b.right,W,W*d.cardX/100),dy=delta(d.alignY,b.top,b.bottom,H,H*d.cardY/100);
             return {...a,ax:a.ax+dx,ay:a.ay+dy,cx:a.cx+dx,cy:a.cy+dy,
@@ -688,8 +711,9 @@
                     const staticMode=this.responseSource(key)==='static';
                     const events=staticMode?[{age:0,life:1,amplitude:.35},{age:.5,life:1,amplitude:.20}]:this.ringEvents(t);
                     for(const e of events){
-                        const p=clamp(e.age/e.life,0,1),r=u*(.06+p*.8*(staticMode?1:Math.min(1,(d.bgRingsSpeed??40)/40)))*scale;
-                        c.beginPath();c.arc(W*.5,H*.48,r,0,Math.PI*2);c.strokeStyle=rgba((1-p)*e.amplitude*(.55+.45*response));
+                        const p=clamp(e.age/e.life,0,1),r=u*(.32+p*.95*(staticMode?1:Math.min(1,(d.bgRingsSpeed??40)/40)))*scale;
+                        c.beginPath();c.arc(W*.5,H*.48,r,0,Math.PI*2);const attack=(d.bgRingsAttack??0)/1000,ramp=attack?Math.min(1,(e.age+1/(this.analysis?.fps||60))/attack):1;
+                        c.strokeStyle=rgba((1-p)*e.amplitude*ramp*(.55+.45*response));
                         c.lineWidth=u*.012*scale;c.shadowColor=rgba(.7);c.shadowBlur=u*.02;c.stroke();
                     }
                 }else if(key==='bgTrails'){

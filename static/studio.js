@@ -125,7 +125,7 @@
         $('seek').value=audio.currentTime;
         scheduleHistory();
     }
-    function updateArcStatus(){const arc=renderer.analysis?.musicalArc,t=audio.currentTime;const section=arc?.sections?.find(x=>t>=x.start&&t<x.end);$('arcStatus').textContent=readDesign().dynamicsAmount?'Auto Dynamics · '+(section&&section.label!=='unknown'?section.label+' · confidence '+Math.round(section.confidence*100)+'%':'energy envelope')+' · '+Math.round(renderer.arc(t)*100)+'% intensity':'';}
+    function updateArcStatus(){const arc=renderer.analysis?.musicalArc,t=audio.currentTime;const section=arc?.sections?.find(x=>t>=x.start&&t<x.end);$('arcStatus').textContent=renderer.config.design?.dynamicsAmount?'Auto Dynamics · '+(section&&section.label!=='unknown'?section.label+' · confidence '+Math.round(section.confidence*100)+'%':'energy envelope')+' · '+Math.round(renderer.arc(t)*100)+'% intensity':'';}
     function tick() {
         drawPreview();updateArcStatus();
         $('previewTime').textContent=formatTime(audio.currentTime);
@@ -162,7 +162,7 @@
             effects.forEach(k=>{effectInputs[k].checked=value[1].includes(k);delete overrides[k];});
             if(newPresets.has($('preset').value)){
                 if(!prePreset)prePreset=Object.fromEntries(presetManaged.map(k=>[k,readDesign()[k]]));
-                for(const key of presetManaged)setDesign(key,initialDesign[key]);
+                for(const key of presetManaged)setDesign(key,key==='backgroundSource'?prePreset[key]:initialDesign[key]);
                 $('design-glassMode').value='refract';$('design-edgeHighlight').value=35;$('design-fresnel').value=45;
                 if($('preset').value==='midnight')$('design-backgroundSource').value='black';
                 for(const k of value[1]){ $('design-'+k+'Palette').value='custom';$('design-'+k+'Color').value=$('preset').value==='velvet'?'#dca482':$('preset').value==='intimate'?'#bfa3dd':'#b0c9ed';}
@@ -183,7 +183,7 @@
     for(const id of ['title','artist','fps','clip','start','end','titlePosition','artistPosition',
         'progressPosition','showTimestamps','timestampSize','waveformPosition','waveformHeight',
         'waveformThickness','waveformOpacity']) $(id).addEventListener('input',refresh);
-    for(const input of designInputs)input.addEventListener('input',()=>{$('preset').value='custom';if(['resolution','customWidth','customHeight'].includes(input.dataset.design))resize();refresh();});
+    for(const input of designInputs)input.addEventListener('input',()=>{if(prePreset&&input.dataset.design==='backgroundSource')prePreset.backgroundSource=input.value;$('preset').value='custom';if(['resolution','customWidth','customHeight'].includes(input.dataset.design))resize();refresh();});
     $('safeZones').addEventListener('change',()=>{drawPreview();scheduleHistory();});
     $('format').addEventListener('change',()=>{resize();refresh();});
     $('chooseCover').addEventListener('click',()=>$('coverInput').click());
@@ -457,8 +457,9 @@
             await renderer.setCover(project.cover_url);delete assets.cover;coverUrl=project.cover_url;
             $('title').value=project.title;$('artist').value=project.artist;
         }else if(group==='style'){
-            $('preset').value='liquid';$('preset').dispatchEvent(new Event('change'));
-            for(const k of presetManaged)setDesign(k,initialDesign[k]);
+            $('preset').value='liquid';$('intensity').value=presets.liquid[0];
+            for(const k of effects){effectInputs[k].checked=presets.liquid[1].includes(k);delete overrides[k];}
+            prePreset=null;
         }else if(group==='layout'||group==='waveform'){
             for(const [key,value] of Object.entries(initialConfig.layout)){
                 if((group==='waveform')!==key.startsWith('waveform'))continue;
@@ -484,12 +485,12 @@
     document.addEventListener('fullscreenchange',()=>{panel.classList.remove('show-controls');drawPreview();});
     $('discardDraft').addEventListener('click',async()=>{
         if(!confirm('Discard the saved draft? Current edits remain until you leave.'))return;
-        draftEnabled=false;clearTimeout(draftTimer);await draftPending;await json(api+'/draft',{method:'DELETE'});rememberDraft(true);$('draftStatus').textContent='Draft discarded; automatic saving paused until reload.';
+        draftEnabled=false;clearTimeout(draftTimer);await draftPending;await json(api+'/draft',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:Math.max(Date.now(),revision+1)})});rememberDraft(true);$('draftStatus').textContent='Draft discarded; automatic saving paused until reload.';
     });
     audio.addEventListener('seeked',scheduleDraft);audio.addEventListener('pause',scheduleDraft);
     let lastPositionSave=0;audio.addEventListener('timeupdate',()=>{if(Date.now()-lastPositionSave>5000){lastPositionSave=Date.now();scheduleDraft();}});
     window.addEventListener('pagehide',()=>{
-        if(ready&&draftEnabled&&!restoring){fetch(api+'/draft',{method:'PUT',headers:{'Content-Type':'application/json'},body:draftBody(),keepalive:true}).catch(()=>{});}
+        if(ready&&draftEnabled&&!restoring){rememberDraft();fetch(api+'/draft',{method:'PUT',headers:{'Content-Type':'application/json'},body:draftBody(),keepalive:true}).catch(()=>{});}
     });
     async function initialize(){
         try{

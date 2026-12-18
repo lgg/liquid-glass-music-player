@@ -1,5 +1,8 @@
 """Acceptance coverage for the fork-specific Studio upgrade; synthetic media only."""
 import io
+import os
+import tempfile
+import psutil
 import json
 import subprocess
 import time
@@ -9,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from analysis import RATE, analyze, classify_sections, rhythm, FPS
-from app import app, validate_config, validate_portable
+from app import app, validate_config, validate_portable, cleanup_assets, write_json
 from settings import NEW_EFFECTS, font_manifest, normalize_design
 from render import dimensions
 import test_app
@@ -79,6 +82,26 @@ class UpgradeSchemaTest(unittest.TestCase):
         variable=np.zeros(FPS*20)
         variable[[0,30,61,97,135,178,225,279,340,407]]=1
         self.assertIsNone(rhythm(variable,variable)[0]["bpm"])
+
+    def test_asset_collection_preserves_references(self):
+        old=app.config["DATA_DIR"]
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                root=Path(temp);app.config["DATA_DIR"]=root
+                assets=root/"assets";assets.mkdir()
+                names=[str(i)*64+".png" for i in range(1,5)]
+                for name in names:
+                    (assets/name).write_bytes(b"test")
+                    os.utime(assets/name,(time.time()-90000,time.time()-90000))
+                p=root/("a"*32);p.mkdir()
+                write_json(p/"asset-lease.json",[names[0]])
+                write_json(p/"draft.json",{"config":{"assets":{"mark":names[1]}}})
+                write_json(root/"presets.json",[{"document":{"settings":{"assets":{"mark":names[2]}}}}])
+                cleanup_assets()
+                self.assertTrue(all((assets/name).exists() for name in names[:3]))
+                self.assertFalse((assets/names[3]).exists())
+        finally:
+            app.config["DATA_DIR"]=old
 
     def test_font_manifest(self):
         design,_=normalize_design({"titleItalic":True,"titleWeight":"700"})
@@ -195,13 +218,22 @@ class UpgradeBrowserTest(unittest.TestCase):
                 const legacy=r.response('pulse',3);
                 r.setAnalysis({fps:60,frames:frames.map(row=>row.map(()=>0)),arc:[0]});
                 const silence=r.response('bgRibbons',indices[0]/60);
-                return {pulses,expected:indices.length,zero,still,legacy,silence,center:[(bounds.left+bounds.right)/2,(bounds.top+bounds.bottom)/2]};
+                r.setAnalysis({fps:60,frames,arc:[.2,.7,1,.4],musicalArc:{envelope:[.1,.2,1,.2]}});
+                r.setConfig({...base,design:{...base.design,dynamicsAmount:100,dynamicsSmoothness:0}});
+                const earlier=r.arc(0),later=r.arc(2);
+                r.setConfig({...base,start:1,end:3,design:{...base.design,dynamicsAmount:100,dynamicsSmoothness:0}});
+                const clip=r.arc(2);
+                r.setConfig(base);const original=r.arc(2);
+                return {pulses,expected:indices.length,zero,still,legacy,silence,earlier,later,clip,original,center:[(bounds.left+bounds.right)/2,(bounds.top+bounds.bottom)/2]};
             }""")
             self.assertEqual(result["pulses"],result["expected"],result)
             self.assertEqual(result["zero"],0)
             self.assertEqual(result["still"],0)
             self.assertIsNone(result["legacy"])
             self.assertEqual(result["silence"],0)
+            self.assertGreater(result["later"],result["earlier"])
+            self.assertEqual(result["later"],result["clip"])
+            self.assertEqual(result["original"],1)
             self.assertAlmostEqual(result["center"][0],180,places=3)
             self.assertAlmostEqual(result["center"][1],320,places=3)
         finally:
@@ -225,7 +257,11 @@ class UpgradeBrowserTest(unittest.TestCase):
                             "-t","0.8","-an","-c:v","libvpx",str(webm)],check=True)
             def upload_asset(file,mime):
                 return page.request.post(api+"/asset/video",multipart={"file":{"name":file.name,"mimeType":mime,"buffer":file.read_bytes()}})
-            self.assertTrue(upload_asset(webm,"video/webm").ok)
+            uploaded_webm=upload_asset(webm,"video/webm")
+            self.assertTrue(uploaded_webm.ok,uploaded_webm.text())
+            webm_asset=Path(app.config["DATA_DIR"])/"assets"/uploaded_webm.json()["asset"]
+            webm_stream=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(webm_asset)]))["streams"][0]
+            self.assertEqual((webm_stream["width"],webm_stream["height"],webm_stream["codec_name"]),(96,160,"vp8"))
             result=upload_asset(video,"video/mp4")
             self.assertTrue(result.ok,result.text())
             asset=result.json()["asset"]
@@ -262,6 +298,10 @@ class UpgradeBrowserTest(unittest.TestCase):
             page.locator("#redo").click()
             page.wait_for_function("document.getElementById('title').value==='Edited title'")
             page.wait_for_function("document.getElementById('draftStatus').textContent.includes('saved')",timeout=10000)
+            page.reload()
+            page.wait_for_function("!document.getElementById('exportBtn').disabled",timeout=60000)
+            self.assertEqual(page.locator("#title").input_value(),"Edited title")
+            self.assertEqual(page.locator("#design-backgroundSource").input_value(),"video")
             with page.expect_download(timeout=60000) as frame:
                 page.locator("#saveFrame").click()
             self.assertTrue(Path(frame.value.path()).read_bytes().startswith(b"\x89PNG"))
@@ -274,11 +314,22 @@ class UpgradeBrowserTest(unittest.TestCase):
                 scene.setConfig(config);await scene.setVideo(url);
                 await scene.drawAt(.1);const a=scene.canvas.toDataURL();await scene.drawAt(.7);const b=scene.canvas.toDataURL();
                 await scene.drawAt(.1);const c=scene.canvas.toDataURL();
+                scene.setConfig({...config,design:{...config.design,backgroundBrightness:0,videoSpeed:125,videoOffset:.2}});await scene.drawAt(.4);const filtered=scene.canvas.toDataURL(),seek=scene.video.currentTime;
                 scene.setConfig({...config,effects:{},design:{...config.design,videoLoop:false}});await scene.drawAt(4);const hold=scene.video.currentTime;
-                await scene.drawAt(6);return [a!==b,a===c,Math.abs(hold-scene.video.currentTime)<.001,scene.video.muted];
+                await scene.drawAt(6);return [a!==b,a===c,Math.abs(hold-scene.video.currentTime)<.001,scene.video.muted,filtered!==a,Math.abs(seek-.7)<.02];
             }""",result.json()["url"])
             self.assertTrue(all(hashes),hashes)
             # Small representative frame benchmark; no long 4K encode in CI.
+            def rss():
+                process=psutil.Process()
+                total=0
+                for item in [process,*process.children(recursive=True)]:
+                    try:
+                        total+=item.memory_info().rss
+                    except (psutil.NoSuchProcess,psutil.AccessDenied):
+                        pass
+                return total
+            page.expose_function("measureRSS",rss)
             profile=page.evaluate("""async ({url,keys})=>{
                 let results=[];
                 for(const [w,h] of [[1080,1920],[2160,3840]])for(const fps of [30,60]){
@@ -287,8 +338,9 @@ class UpgradeBrowserTest(unittest.TestCase):
                         effects:Object.fromEntries(keys.map(k=>[k,true])),
                         design:{backgroundSource:'video',backgroundBrightness:45,backgroundBlur:2,glassMode:'refract'}});
                     await scene.setVideo(url);
-                    const start=performance.now();
+                    const baselineRSS=await window.measureRSS(),start=performance.now();
                     for(let i=0;i<2;i++)await scene.drawAt(.2+i/fps);
+                    let sampledRSS=await window.measureRSS();
                     const draw=performance.now()-start,ctx=scene.ctx;
                     const transport=[];
                     const sample=document.createElement('canvas');sample.width=256;sample.height=256;
@@ -299,10 +351,11 @@ class UpgradeBrowserTest(unittest.TestCase):
                         const before=performance.now(),data=scene.canvas.toDataURL(mime,.96);
                         const ms=performance.now()-before,image=new Image();image.src=data;await image.decode();
                         const actual=crop(image);let sum=0;for(let i=0;i<actual.length;i++)sum+=Math.abs(actual[i]-reference[i]);
+                        sampledRSS=Math.max(sampledRSS,await window.measureRSS());
                         transport.push({mime,ms,base64Chars:data.length,mae:sum/actual.length});
                     }
                     results.push({w,h,fps,drawMs:draw,decodeMs:scene.decodeMs,opticsMs:scene.opticsMs,
-                        canvasBytes:w*h*4,backend:scene.opticsBackendUsed,comparison:scene.opticsChoice,transport});
+                        canvasBytes:w*h*4,baselineRSS,sampledRSS,backend:scene.opticsBackendUsed,comparison:scene.opticsChoice,transport});
                     await scene.setVideo(null);
                 }
                 const gl=document.createElement('canvas').getContext('webgl2');
@@ -312,6 +365,7 @@ class UpgradeBrowserTest(unittest.TestCase):
             self.assertEqual(len(profile["cases"]),4)
             for case in profile["cases"]:
                 self.assertEqual(case["transport"][1]["mae"],0,case)
+                self.assertGreater(case["sampledRSS"],0)
                 self.assertIn(case["backend"],("cpu","gpu"))
                 if case["backend"]=="gpu": self.assertTrue(case["comparison"]["equivalent"])
             response=page.request.post(api+"/export",data=config)
@@ -343,7 +397,9 @@ class UpgradeBrowserTest(unittest.TestCase):
                 time.sleep(.25)
             self.assertEqual(status["state"],"cancelled",status)
             self.assertFalse((output.parent/"render.partial.mp4").exists())
-            self.assertTrue(page.request.delete(api+"/draft").ok)
+            self.assertTrue(page.request.delete(api+"/draft",data={"revision":int(time.time()*1000)+10000}).ok)
+            self.assertEqual(page.request.put(api+"/draft",data={"config":config,"position":.4,"clip":True,"revision":1}).json()["status"],"discarded")
+            self.assertIsNone(page.request.get(api+"/draft").json())
         finally:
             page.close()
 
