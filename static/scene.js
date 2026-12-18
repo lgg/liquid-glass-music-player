@@ -87,6 +87,7 @@
         const xFactor=ax==='left'?0:ax==='right'?1:.5,yFactor=ay==='top'?0:ay==='bottom'?1:.5;
         ctx.drawImage(image,x+(w-dw)*xFactor+dx,y+(h-dh)*yFactor+dy,dw,dh);
     }
+    const loadedFonts=new Map();
     class MusicScene {
         constructor(canvas,width,height) {
             this.canvas=canvas;
@@ -102,7 +103,25 @@
             this.cachedLayout=null;
             this.makeBackground();
         }
-        design(){return {...designDefaults,...this.config.design};}
+        design(){
+            const d={...designDefaults,...this.config.design};
+            for(const [key,face] of Object.entries(this.fontFaces||{})){
+                if(d[key+'Font']===face.family&&String(d[key+'Weight'])===face.weight&&!!d[key+'Italic']===face.italic)d[key+'Font']=face.alias;
+            }
+            return d;
+        }
+        async setFonts(manifest){
+            const faces=manifest?.faces||{};
+            for(const face of Object.values(faces)){
+                const id=face.alias+'|'+face.weight+'|'+face.italic;
+                if(!loadedFonts.has(id)){
+                    const font=new FontFace(face.alias,'url(data:font/ttf;base64,'+face.data+')',{weight:face.weight,style:face.italic?'italic':'normal'});
+                    loadedFonts.set(id,font.load().then(f=>{document.fonts.add(f);return f;}).catch(e=>{loadedFonts.delete(id);throw e;}));
+                }
+                await loadedFonts.get(id);
+            }
+            this.fontFaces=faces;this.cachedLayout=null;
+        }
         setConfig(config) {
             const previous=this.design();
             this.config=config;this.cachedLayout=null;
@@ -115,26 +134,33 @@
             this.backgroundImage=image;this.makeBackground();
         }
         setAnalysis(analysis) { this.analysis=analysis; this.responseCache={}; }
-        async setVideo(url){
+        clearVideo(){
             if(this.video){this.video.pause();this.video.removeAttribute('src');this.video.load();}
-            this.video=null;
-            if(!url){this.makeBackground();return;}
+            this.video=null;this.videoURL=null;
+        }
+        async setVideo(url){
+            if(url&&url===this.videoURL&&this.video)return;
+            if(!url){this.clearVideo();this.makeBackground();return;}
             const video=document.createElement('video');video.muted=true;video.preload='auto';video.playsInline=true;
-            await new Promise((resolve,reject)=>{
-                video.onloadeddata=resolve;video.onerror=()=>reject(new Error('Cannot decode background video'));
-                video.src=url;
-            });
-            this.video=video;this.makeBackground();
+            try{
+                await new Promise((resolve,reject)=>{
+                    const done=err=>{clearTimeout(timer);video.onloadeddata=null;video.onerror=null;err?reject(err):resolve();};
+                    const timer=setTimeout(()=>done(new Error('Video loading timed out')),15000);
+                    video.onloadeddata=()=>done();video.onerror=()=>done(new Error('Cannot decode background video'));
+                    video.src=url;
+                });
+            }catch(e){video.removeAttribute('src');video.load();throw e;}
+            this.clearVideo();this.video=video;this.videoURL=url;this.makeBackground();
         }
         async setMark(url){
-            this.mark=null;if(!url)return;
+            if(!url){this.mark=null;return;}
             const im=new Image();im.src=url;await im.decode();this.mark=im;
         }
         async prepare(t){
             const d=this.design(),v=this.video;
             if(d.backgroundSource!=='video'||!v||!Number.isFinite(v.duration))return;
             const raw=Math.max(0,t*d.videoSpeed/100+d.videoOffset);
-            const target=Math.min(Math.max(0,v.duration-.017),d.videoLoop?raw%v.duration:raw);
+            const target=Math.min(Math.max(0,v.duration-.001),d.videoLoop?raw%v.duration:raw);
             if(Math.abs(target-v.currentTime)>.0005 || v.seeking){
                 await new Promise((resolve,reject)=>{
                     const timer=setTimeout(()=>{clear();reject(new Error('Video seek timed out'));},10000);
@@ -147,43 +173,94 @@
             if(this.video===v)this.makeBackground();
         }
         async drawAt(t){const start=performance.now();await this.prepare(t);this.decodeMs=performance.now()-start;this.draw(t);}
-        response(key,t,f){
-            const d=this.design(),source=d[key+'Source']??(newEffects.includes(key)?'full':'legacy');
-            if(source==='legacy')return null;
+        responseSource(key){
+            return this.design()[key+'Source']??(key==='bgRings'?'bass':newEffects.includes(key)?'full':'legacy');
+        }
+        originalResponse(key){
+            const d=this.design();
+            return !newEffects.includes(key)&&this.responseSource(key)==='legacy'&&(d[key+'Sensitivity']??100)===100&&
+                (d[key+'Attack']??0)===0&&(d[key+'Release']??100)===100&&
+                (d[key+'Minimum']??0)===0&&(d[key+'Maximum']??100)===100;
+        }
+        legacyValue(key,row){
+            const k=row[0]/255,b=row[1]/255,m=row[2]/255,h=row[3]/255;
+            return ({pulse:.75*k+.25*b,glow:.55*k+.35*b+.1*m,ripple:.7*k+.3*m,
+                coverRipple:.65*k+.35*m,coverLight:.65*k+.35*b,shimmer:.28+.47*k+.25*h,
+                bgPulse:.7*k+.3*b,bgLight:.65*k+.35*b,bgRipple:.6*k+.4*m,
+                bgShimmer:.25+.5*k+.25*h,bgRays:.23+.6*k+.17*m,
+                bgBokeh:.5*k+.5*b,coverMotion:k,bgMotion:(k+b)/2,
+                spectrum:(b+m+h)/3,waveform:(b+m+h)/3,bgRibbons:(b+m+h)/3,bgCaustics:(b+m+h)/3,bgRings:b,bgVelvet:(b+m+h)/3,bgTrails:(b+m+h)/3,bgSweep:(b+m+h)/3})[key]??0;
+        }
+        beatIndices(key,frames,fps){
+            const d=this.design(),tempo=this.analysis?.tempo||{},idx=[];
+            const division=Number(d[key+'Division']??1),phase=d.beatPhase??0;
+            if(d.beatMode==='manual'){
+                const interval=60/d.bpm*division;
+                // Integer beat ordinal -> a single rounded feature sample. Never use
+                // floating remainder windows (which can fire twice on one beat).
+                const first=Math.max(0,Math.ceil(-phase/interval));
+                for(let n=first;n<first+frames.length+1;n++){
+                    const i=Math.round((phase+n*interval)*fps);
+                    if(i>=frames.length)break;
+                    if(i>=0&&idx[idx.length-1]!==i)idx.push(i);
+                }
+            }else if(tempo.bpm&&tempo.beats?.length){
+                for(let n=0;n<tempo.beats.length;n++){
+                    if((tempo.ordinals?.[n]??n)%division!==0)continue;
+                    const i=Math.round((tempo.beats[n]+phase)*fps);
+                    if(i>=0&&i<frames.length&&idx[idx.length-1]!==i)idx.push(i);
+                }
+            }
+            return idx;
+        }
+        response(key,t){
+            const d=this.design(),source=this.responseSource(key);
+            if(this.originalResponse(key))return null;
             if(source==='static'||!this.analysis?.frames?.length||!(d[key+'Sensitivity']??100))return 0;
-            const tempo=this.analysis.tempo||{},manual=d.beatMode==='manual';
             const fps=this.analysis.fps,frames=this.analysis.frames;
             const cacheKey=[key,source,d[key+'Sensitivity'],d[key+'Attack'],d[key+'Release'],d[key+'Minimum'],d[key+'Maximum'],d[key+'Division'],d.beatMode,d.bpm,d.beatPhase].join('|');
             this.responseCache??={};
             if(!this.responseCache[key]||this.responseCache[key].key!==cacheKey){
                 const values=new Float32Array(frames.length),attack=d[key+'Attack']??0,release=d[key+'Release']??100;
                 const sensitivity=(d[key+'Sensitivity']??100)/100,min=(d[key+'Minimum']??0)/100,max=(d[key+'Maximum']??100)/100;
-                const division=Number(d[key+'Division']??1),period=60/(manual?d.bpm:tempo.bpm||120);
-                let pointer=0,last=0;
+                const beats=source==='beat'?new Set(this.beatIndices(key,frames,fps)):null;
+                const events=[];let last=0,lastRaw=0,lastEvent=-fps;
                 for(let i=0;i<frames.length;i++){
-                    const row=frames[i],time=i/fps,energy=Math.max(row[1],row[2],row[3])/255;
-                    let raw=0;
-                    if(source==='beat'){
-                        if(manual){
-                            const relative=time-d.beatPhase;
-                            if(relative>=0&&energy>0&&relative%(period*division)<1/fps)raw=1;
-                        }else if(tempo.bpm&&tempo.beats?.length){
-                            while(pointer<tempo.beats.length&&tempo.beats[pointer]+d.beatPhase<time-1/fps)pointer++;
-                            if(pointer<tempo.beats.length&&pointer%division===0&&Math.abs(tempo.beats[pointer]+d.beatPhase-time)<.5/fps)raw=1;
-                        }
-                    }else raw=({kick:row[0],bass:row[1],mid:row[2],high:row[3],full:(row[1]+row[2]+row[3])/3}[source]||0)/255;
-                    const target=energy>0||raw>0?clamp(raw*sensitivity,0,1)*Math.max(0,max-min)+(raw>0?min:0):0;
+                    const row=frames[i],energy=Math.max(row[1],row[2],row[3])/255;
+                    let raw=source==='beat'?(beats.has(i)&&energy>0?1:0):
+                        source==='legacy'?this.legacyValue(key,row):
+                        ({kick:row[0],bass:row[1],mid:row[2],high:row[3],full:(row[1]+row[2]+row[3])/3}[source]||0)/255;
+                    if(energy<=0&&row[0]<=0)raw=0;
+                    const target=raw>0?min+clamp(raw*sensitivity,0,1)*Math.max(0,max-min):0;
+                    if(target>0&&(source==='beat'||(raw>.18&&raw-lastRaw>.06&&i-lastEvent>=Math.round(fps*.16)))){
+                        events.push({time:i/fps,amplitude:target});lastEvent=i;
+                    }
+                    lastRaw=raw;
                     const tau=target>last?attack:release;
                     last=tau?target+(last-target)*Math.exp(-1000/(fps*tau)):target;
                     values[i]=last;
                 }
-                this.responseCache[key]={key:cacheKey,values};
+                this.responseCache[key]={key:cacheKey,values,events};
             }
             const values=this.responseCache[key].values,pos=clamp(t*fps,0,values.length-1),i=Math.floor(pos);
             return values[i]+(values[Math.min(i+1,values.length-1)]-values[i])*(pos-i);
         }
+        ringEvents(t){
+            if(this.responseSource("bgRings")==="static"||!(this.design().bgRingsSensitivity??100)||!this.analysis?.frames?.length)return [];
+            this.response('bgRings',t);
+            const events=this.responseCache?.bgRings?.events||[];
+            const speed=(this.design().bgRingsSpeed??40)/100;
+            const life=clamp(1.6/Math.max(.25,speed),.8,5);
+            // Binary-search time-indexed triggers, then draw only active pulses.
+            let lo=0,hi=events.length;
+            while(lo<hi){const mid=(lo+hi)>>1;if(events[mid].time<t-life)lo=mid+1;else hi=mid;}
+            return events.slice(lo,Math.min(events.length,lo+40)).filter(e=>e.time<=t).map(e=>({...e,age:t-e.time,life}));
+        }
+        featureMod(key,t,original){
+            return this.originalResponse(key)?original:(this.response(key,t)??0);
+        }
         arc(t){
-            const d=this.design(),arc=this.analysis?.arc;
+            const d=this.design(),arc=this.analysis?.musicalArc?.envelope||this.analysis?.arc;
             if(!d.dynamicsAmount||!arc?.length)return 1;
             const radius=1+Math.round(d.dynamicsSmoothness/10);
             let sum=0,weights=0;
@@ -194,7 +271,7 @@
             return 1-d.dynamicsAmount/100*(1-.35-.65*sum/weights);
         }
         async setCover(url) {
-            if (!url) { this.cover=null; this.makeBackground(); return; }
+            if (!url) { this.cover=null;this.coverAccent=null;this.paletteCover=null; this.makeBackground(); return; }
             const image=new Image();
             image.src=url;
             await image.decode();
@@ -205,17 +282,18 @@
             const w=this.canvas.width,h=this.canvas.height,d=this.design();
             if(!w||!h)return;
             this.bg??=document.createElement('canvas');
-            const scale=Math.min(1,(d.backgroundBlur===0?1600:Math.max(420,800-d.backgroundBlur*20))/Math.max(w,h));
-            this.bg.width=Math.max(1,Math.round(w*scale));this.bg.height=Math.max(1,Math.round(h*scale));
+            const scale=d.backgroundBlur===0?1:Math.min(1,Math.max(420,800-d.backgroundBlur*20)/Math.max(w,h));
+            const wantedW=Math.max(1,Math.round(w*scale)),wantedH=Math.max(1,Math.round(h*scale));
+            if(this.bg.width!==wantedW||this.bg.height!==wantedH){this.bg.width=wantedW;this.bg.height=wantedH;}
             const c=this.bg.getContext('2d'),bw=this.bg.width,bh=this.bg.height;
             c.filter='brightness('+(d.backgroundBrightness/100)+') saturate('+(d.backgroundSaturation/100)+')';
             c.fillStyle=d.backgroundSource==='black'?'#000':d.backgroundColor;c.fillRect(0,0,bw,bh);
-            const image=d.backgroundSource==='video'?this.video:d.backgroundSource==='image'?this.backgroundImage:d.backgroundSource==='cover'?this.cover:null;
+            const image=d.backgroundSource==='video'?(this.video||this.cover):d.backgroundSource==='image'?(this.backgroundImage||this.cover):d.backgroundSource==='cover'?this.cover:null;
             if(image){
                 const blur=d.backgroundBlur*Math.max(bw,bh)/420;
                 const bleed=Math.max(0,blur*3);
                 c.filter='blur('+blur+'px) brightness('+(d.backgroundBrightness/100)+') saturate('+(d.backgroundSaturation/100)+')';
-                imageFit(c,image,-bleed,-bleed,bw+2*bleed,bh+2*bleed,d.backgroundFit,d.backgroundAlignX,d.backgroundAlignY);
+                imageFit(c,image,-bleed,-bleed,bw+2*bleed,bh+2*bleed,d.backgroundFit,d.backgroundAlignX,d.backgroundAlignY,1,0,0,scale*w/(this.config.outputWidth||w));
                 c.filter='none';
             }else if(d.backgroundSource==='gradient'||d.backgroundSource==='cover'||d.backgroundSource==='image'){
                 const g=c.createLinearGradient(0,0,bw,bh);
@@ -225,7 +303,7 @@
             c.filter='none';
             const rgb=c.getImageData(Math.floor(bw*.55),Math.floor(bh*.45),1,1).data;
             this.accent=[Math.max(100,rgb[0]),Math.max(90,rgb[1]),Math.max(100,rgb[2])];
-            if(this.cover){const palette=document.createElement('canvas');palette.width=palette.height=1;const pc=palette.getContext('2d');pc.drawImage(this.cover,0,0,1,1);this.coverAccent=Array.from(pc.getImageData(0,0,1,1).data.slice(0,3)).map(v=>Math.max(90,v));}
+            if(this.cover&&this.paletteCover!==this.cover){this.paletteCover=this.cover;const palette=document.createElement('canvas');palette.width=palette.height=1;const pc=palette.getContext('2d');pc.drawImage(this.cover,0,0,1,1);this.coverAccent=Array.from(pc.getImageData(0,0,1,1).data.slice(0,3)).map(v=>Math.max(90,v));}
         }
         features(t) {
             const frames=this.analysis?.frames;
@@ -243,7 +321,16 @@
         motion(key,legacy,t){
             const base=this.effectStrength(key);if(!base)return 0;
             const response=this.response(key,t);
-            return base*this.arc(t)*(response===null?legacy:response);
+            if(response===null)return base*this.arc(t)*legacy;
+            const ambient=({coverMotion:.65,bgMotion:.65,bgBokeh:.30,shimmer:.28,bgShimmer:.25,bgRays:.23})[key]??0;
+            return base*this.arc(t)*(ambient+(1-ambient)*response);
+        }
+        blendAlpha(key,value){
+            if(this.design()[key+'Blend']!=='lighter')return value;
+            let load=0;const d=this.design();
+            for(const k of Object.keys(this.config.effects||{}))if(d[k+'Blend']==='lighter')
+                load+=this.effectStrength(k)*(d[k+'Opacity']??100)/100;
+            return value*Math.min(1,.8/Math.max(.8,load));
         }
         getLayout() {
             if(this.cachedLayout)return this.cachedLayout;
@@ -368,11 +455,29 @@
                 }
                 minX=Math.min(minX,left);maxX=Math.max(maxX,right);minY=Math.min(minY,row.y);maxY=Math.max(maxY,row.y+row.height);
             }
-            if(d.showCard){minX=cx-cardW/2;maxX=cx+cardW/2;minY=cy-cardH/2;maxY=cy+cardH/2;}
+            if(d.showCard&&d.cardOpacity>0){minX=Math.min(minX,cx-cardW/2);maxX=Math.max(maxX,cx+cardW/2);minY=Math.min(minY,cy-cardH/2);maxY=Math.max(maxY,cy+cardH/2);}
             const delta=(mode,lo,hi,size,offset)=>mode==='center'?size/2-(lo+hi)/2+offset:mode==='left'||mode==='top'?-lo+offset:mode==='right'||mode==='bottom'?size-hi+offset:0;
             const dx=delta(d.alignX,minX,maxX,W,W*d.cardX/100),dy=delta(d.alignY,minY,maxY,H,H*d.cardY/100);
             artX+=dx;artY+=dy;for(const row of placed){row.x+=dx;row.y+=dy;}
             return this.cachedLayout={bounds:{left:minX+dx,right:maxX+dx,top:minY+dy,bottom:maxY+dy},unit:u,cardW,cardH,artSize,ax:artX,ay:artY,cx:cx+dx,cy:cy+dy,placed,overlays,settings:l};
+        }
+        animatedLayout(t,f,pulse,spectrumStrength){
+            const a=this.getLayout(),d=this.design(),W=this.canvas.width,H=this.canvas.height;
+            if(d.alignX==='original'&&d.alignY==='original')return a;
+            const pulseMargin=a.artSize*pulse*.045/2;
+            let left=a.ax-pulseMargin,right=a.ax+a.artSize+pulseMargin,top=a.ay-pulseMargin,bottom=a.ay+a.artSize+pulseMargin;
+            if(spectrumStrength>0){
+                const signal=this.originalResponse('spectrum')?Math.max(...f.slice(4,28)):1;
+                const margin=a.unit*.008+a.artSize*.013*spectrumStrength+signal*spectrumStrength*a.unit*.032+a.unit*.00125;
+                left=Math.min(left,a.ax-margin);right=Math.max(right,a.ax+a.artSize+margin);
+                top=Math.min(top,a.ay-margin);bottom=Math.max(bottom,a.ay+a.artSize+margin);
+            }
+            const b={left:Math.min(left,a.bounds.left),right:Math.max(right,a.bounds.right),top:Math.min(top,a.bounds.top),bottom:Math.max(bottom,a.bounds.bottom)};
+            const delta=(mode,lo,hi,size,offset)=>mode==='center'?size/2+offset-(lo+hi)/2:mode==='left'||mode==='top'?offset-lo:mode==='right'||mode==='bottom'?size+offset-hi:0;
+            const dx=delta(d.alignX,b.left,b.right,W,W*d.cardX/100),dy=delta(d.alignY,b.top,b.bottom,H,H*d.cardY/100);
+            return {...a,ax:a.ax+dx,ay:a.ay+dy,cx:a.cx+dx,cy:a.cy+dy,
+                placed:a.placed.map(r=>({...r,x:r.x+dx,y:r.y+dy})),
+                bounds:{left:b.left+dx,right:b.right+dx,top:b.top+dy,bottom:b.bottom+dy}};
         }
         drawRow(row,t,f,overlay=false) {
             const c=this.ctx,u=this.getLayout().unit,l={...defaults,...this.config.layout},d=this.design();
@@ -388,7 +493,7 @@
                 typography(c,d,row.kind,row.size);
                 row.lines.forEach((s,i)=>styledText(c,d,row.kind,s,textX,y+i*row.size*1.12,row.size));
             }else if(row.kind==='wave'){
-                const center=y+height/2,mod=this.response('waveform',t)??1;
+                const center=y+height/2,mod=(this.response('waveform',t)??1)*this.arc(t);
                 c.strokeStyle='rgba(244,239,254,'+(l.waveformOpacity/100)+')';
                 c.lineWidth=row.lineWidth;c.lineCap='round';c.lineJoin='round';c.beginPath();
                 for(let i=0;i<32;i++){
@@ -398,7 +503,7 @@
                 c.stroke();
             }else if(row.kind==='progress'){
                 const barY=y+row.timeH,clip=d.progressReference==='clip',duration=clip?Math.max(.001,this.config.end-this.config.start):Number(this.config.duration)||1;
-                if(clip)t=Math.max(0,t-this.config.start);
+                if(clip)t=clamp(t-this.config.start,0,duration);
                 const progress=clamp(t/duration,0,1);
                 const barW=width*d.barWidth/100,barX=x+(width-barW)/2,radius=row.barH/2*d.barRadius/100;
                 c.globalAlpha=d.barOpacity*d.barTrackOpacity/10000;
@@ -429,7 +534,7 @@
                     ctx.fillText('♫',x+size/2,y+size/2);
                     return;
                 }
-                const zoom=d.coverZoom/100*(1+motion*(.055+.045*(.5+.5*Math.sin(t*.43))+.015*kick));
+                const zoom=d.coverZoom/100*(1+motion*(.055+.045*(.5+.5*Math.sin(t*.43))+.015*this.featureMod('coverMotion',t,kick)));
                 const dx=size*(d.coverOffsetX/100+motion*.015*Math.sin(t*.31)),dy=size*(d.coverOffsetY/100+motion*.014*Math.cos(t*.27));
                 const originalScale=this.canvas.width/(this.config.outputWidth||this.canvas.width);
                 imageFit(ctx,this.cover,x,y,size,size,d.coverFit,d.coverAlignX,d.coverAlignY,zoom,dx,dy,originalScale);
@@ -451,14 +556,14 @@
                 }
             }
             if(light>.001){
-                c.save();c.globalCompositeOperation=d.coverLightBlend||'screen';c.globalAlpha=(d.coverLightOpacity??100)/100;
+                c.save();c.globalCompositeOperation=d.coverLightBlend||'screen';c.globalAlpha=this.blendAlpha('coverLight',(d.coverLightOpacity??100)/100);
                 const gx=artX+artW*(.69+.14*Math.sin(t*.47)),gy=artY+artW*.32;
                 const g1=c.createRadialGradient(gx,gy,0,gx,gy,artW*.7);
                 g1.addColorStop(0,'rgba('+r+','+g+','+b+','+(light*.33)+')');g1.addColorStop(1,'rgba('+r+','+g+','+b+',0)');
                 c.fillStyle=g1;c.fillRect(artX,artY,artW,artW);c.restore();
             }
             if(shimmer>.001){
-                c.save();c.globalCompositeOperation=d.shimmerBlend||'screen';c.globalAlpha=(d.shimmerOpacity??100)/100;
+                c.save();c.globalCompositeOperation=d.shimmerBlend||'screen';c.globalAlpha=this.blendAlpha('shimmer',(d.shimmerOpacity??100)/100);
                 c.translate(artX+artW/2,artY+artW/2);
                 c.rotate(-.43);
                 const sweep=((t*.19)%1.65-0.825)*artW*1.85,width=artW*.23;
@@ -499,7 +604,7 @@
             }
             const legacyGlow=(d.glowBlend??'source-over')==='source-over'&&(d.bgLightBlend??'source-over')==='source-over'&&(d.glowOpacity??100)===100&&(d.bgLightOpacity??100)===100;
             for(const [key,value] of legacyGlow?[['glow',glow+light]]:[['glow',glow],['bgLight',light]])if(value>0){
-                c.save();c.globalCompositeOperation=d[key+'Blend']||'source-over';c.globalAlpha=(d[key+'Opacity']??100)/100;
+                c.save();c.globalCompositeOperation=d[key+'Blend']||'source-over';c.globalAlpha=this.blendAlpha(key,(d[key+'Opacity']??100)/100);
                 const aura=c.createRadialGradient(cx,cy,0,cx,cy,u*.9);
                 aura.addColorStop(0,'rgba('+r+','+g+','+b+','+Math.min(.7,value*.4)+')');
                 aura.addColorStop(1,'rgba('+r+','+g+','+b+',0)');
@@ -507,7 +612,7 @@
             }
             const shimmer=this.motion('bgShimmer',.25+.5*kick+.25*high,t);
             if(shimmer>0){
-                c.save();c.globalCompositeOperation=d.bgShimmerBlend||'source-over';c.globalAlpha=(d.bgShimmerOpacity??100)/100;
+                c.save();c.globalCompositeOperation=d.bgShimmerBlend||'source-over';c.globalAlpha=this.blendAlpha('bgShimmer',(d.bgShimmerOpacity??100)/100);
                 const p=((t*.12)%1.6-.3)*W;
                 const g1=c.createLinearGradient(p-u*.25,0,p+u*.25,H*.35);
                 g1.addColorStop(0,'rgba(255,255,255,0)');g1.addColorStop(.5,'rgba(255,240,225,'+(shimmer*.12)+')');g1.addColorStop(1,'rgba(255,255,255,0)');
@@ -515,20 +620,20 @@
             }
             const bokeh=this.motion('bgBokeh',1,t);
             if(bokeh>0){
-                c.save();c.globalCompositeOperation=d.bgBokehBlend||'source-over';c.globalAlpha=(d.bgBokehOpacity??100)/100;
+                c.save();c.globalCompositeOperation=d.bgBokehBlend||'source-over';c.globalAlpha=this.blendAlpha('bgBokeh',(d.bgBokehOpacity??100)/100);
                 for(let i=0;i<18;i++){
                     const fx=((i*.618033+t*.011*(1+i%3))%1)*W;
                     const fy=(.5+.5*Math.sin(i*2.39+t*.11))*H;
-                    const rad=u*(.025+(i%5)*.017)*(1+kick*.1);
+                    const rad=u*(.025+(i%5)*.017)*(1+this.featureMod('bgBokeh',t,kick)*.1);
                     const g1=c.createRadialGradient(fx,fy,0,fx,fy,rad);
-                    g1.addColorStop(0,'rgba('+r+','+g+','+b+','+(bokeh*(.05+bass*.14))+')');g1.addColorStop(1,'rgba('+r+','+g+','+b+',0)');
+                    g1.addColorStop(0,'rgba('+r+','+g+','+b+','+(bokeh*(.05+this.featureMod('bgBokeh',t,bass)*.14))+')');g1.addColorStop(1,'rgba('+r+','+g+','+b+',0)');
                     c.fillStyle=g1;c.fillRect(fx-rad,fy-rad,rad*2,rad*2);
                 }
                 c.restore();
             }
             const rays=this.motion('bgRays',.23+.6*kick+.17*mid,t);
             if(rays>0){
-                c.save();c.globalCompositeOperation=d.bgRaysBlend||'source-over';c.globalAlpha=(d.bgRaysOpacity??100)/100;c.translate(W*.5,H*.14);c.rotate(Math.sin(t*.23)*.23);
+                c.save();c.globalCompositeOperation=d.bgRaysBlend||'source-over';c.globalAlpha=this.blendAlpha('bgRays',(d.bgRaysOpacity??100)/100);c.translate(W*.5,H*.14);c.rotate(Math.sin(t*.23)*.23);
                 for(let i=-1;i<=1;i++){
                     c.save();c.rotate(i*.36);
                     const grad=c.createLinearGradient(-u*.14,0,u*.14,0);
@@ -543,28 +648,50 @@
             for(const key of newEffects){
                 const strength=this.effectStrength(key);if(!strength)continue;
                 const response=this.response(key,t,f)??0;
-                const alpha=strength*(d[key+'Opacity']??70)/100*this.arc(t)*(.25+.75*response);
+                const alpha=this.blendAlpha(key,strength*(d[key+'Opacity']??70)/100*this.arc(t)*(key==='bgRings'?1:.25+.75*response));
                 if(alpha<=0)continue;
                 const phase=t*(d[key+'Speed']??40)/100,scale=(d[key+'Scale']??100)/100;
                 const rgb=d[key+'Palette']==='custom'?(d[key+'Color']||'#e7b6a0').slice(1).match(/../g).map(x=>parseInt(x,16)):(this.coverAccent||this.accent);
                 const rgba=a=>'rgba('+rgb.join(',')+','+clamp(a,0,1)+')';
                 c.save();c.globalCompositeOperation=d[key+'Blend']||'screen';c.globalAlpha=Math.min(.65,alpha);
-                if(key==='bgRibbons'||key==='bgVelvet'||key==='bgCaustics'){
-                    const n=key==='bgCaustics'?9:key==='bgVelvet'?5:3;
-                    for(let i=0;i<n;i++){
+                if(key==='bgCaustics'){
+                    // Interference of two drifting wave families produces soft,
+                    // interlocking curved light ridges instead of parallel ribbons.
+                    c.lineWidth=Math.max(1,u*.006*scale);c.shadowBlur=u*.022;
+                    c.strokeStyle=rgba(.44);c.shadowColor=rgba(.6);
+                    for(let i=-1;i<10;i++){
                         c.beginPath();
-                        const y=H*(i+.5)/n;
+                        for(let j=0;j<=42;j++){
+                            const v=j/42,y=v*H,x=(i+.5)*W/8+u*.085*scale*Math.sin(v*11+i+phase*.65)+u*.035*Math.sin(v*23-i*1.7-phase*.4);
+                            if(j===0)c.moveTo(x,y);else c.lineTo(x,y);
+                        }c.stroke();
+                    }
+                    for(let i=-1;i<8;i++){
+                        c.beginPath();
+                        for(let j=0;j<=42;j++){
+                            const v=j/42,x=v*W,y=(i+.5)*H/6+u*.08*scale*Math.cos(v*10+i*1.3-phase*.53);
+                            if(j===0)c.moveTo(x,y);else c.lineTo(x,y);
+                        }c.stroke();
+                    }
+                }else if(key==='bgRibbons'||key==='bgVelvet'){
+                    const n=key==='bgVelvet'?5:3;
+                    for(let i=0;i<n;i++){
+                        c.beginPath();const y=H*(i+.5)/n;
                         for(let x=-u*.1;x<=W+u*.1;x+=Math.max(4,u/60)){
-                            const yy=y+u*.12*scale*Math.sin(x/u*(key==='bgCaustics'?13:5)+i*1.7+phase*.6)+u*.07*Math.cos(x/u*3-phase*.43);
+                            const yy=y+u*.12*scale*Math.sin(x/u*5+i*1.7+phase*.6)+u*.07*Math.cos(x/u*3-phase*.43);
                             if(x===-u*.1)c.moveTo(x,yy);else c.lineTo(x,yy);
                         }
-                        c.lineWidth=u*scale*(key==='bgVelvet'?.17:key==='bgRibbons'?.025:.007);
+                        c.lineWidth=u*scale*(key==='bgVelvet'?.17:.025);
                         c.strokeStyle=rgba(key==='bgVelvet'?.32:.8);c.shadowColor=rgba(.55);c.shadowBlur=u*.035;c.stroke();
                     }
                 }else if(key==='bgRings'){
-                    for(let i=0;i<4;i++){const p=(phase*.4+i/4)%1,r=u*(.06+p*.8)*scale;
-                        c.beginPath();c.arc(W*.5,H*.48,r,0,Math.PI*2);c.strokeStyle=rgba((1-p)*(.25+.75*response));
-                        c.lineWidth=u*.012*scale;c.shadowColor=rgba(.7);c.shadowBlur=u*.02;c.stroke();}
+                    const staticMode=this.responseSource(key)==='static';
+                    const events=staticMode?[{age:0,life:1,amplitude:.35},{age:.5,life:1,amplitude:.20}]:this.ringEvents(t);
+                    for(const e of events){
+                        const p=clamp(e.age/e.life,0,1),r=u*(.06+p*.8*(staticMode?1:Math.min(1,(d.bgRingsSpeed??40)/40)))*scale;
+                        c.beginPath();c.arc(W*.5,H*.48,r,0,Math.PI*2);c.strokeStyle=rgba((1-p)*e.amplitude*(.55+.45*response));
+                        c.lineWidth=u*.012*scale;c.shadowColor=rgba(.7);c.shadowBlur=u*.02;c.stroke();
+                    }
                 }else if(key==='bgTrails'){
                     for(let i=0;i<22;i++){
                         const p=(i*.618+phase*.035)%1,x=p*W,y=(.5+.45*Math.sin(i*2.39+phase*.26))*H;
@@ -573,7 +700,7 @@
                         c.strokeStyle=grad;c.lineWidth=Math.max(1,u*.004*scale);c.lineCap='round';c.beginPath();c.moveTo(x-length,y);c.lineTo(x,y);c.stroke();
                     }
                 }else{
-                    const x=(phase*.15%1.6-.3)*W,width=u*.075*scale;
+                    const x=(.25+phase*.15)%1.3*W,width=u*.075*scale;
                     const g=c.createLinearGradient(x-width,0,x+width,H*.2);
                     g.addColorStop(0,rgba(0));g.addColorStop(.5,rgba(.8));g.addColorStop(1,rgba(0));c.fillStyle=g;c.fillRect(0,0,W,H);
                 }
@@ -583,21 +710,117 @@
         // Screen-space optical model: signed distance & normals of a rounded glass
         // bevel, Snell-law bend plus magnification, sampling actual background pixels.
         // Cached displacement field; bounded scratch resolution for constant export cost.
+        opticalGPU(sample,map,ow,oh,sw,sh,d,strength){
+            if(!this.gpuOptics){
+                const canvas=document.createElement('canvas'),gl=canvas.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true,premultipliedAlpha:false});
+                if(!gl)throw new Error('WebGL2 unavailable');
+                const compile=(type,source)=>{
+                    const shader=gl.createShader(type);gl.shaderSource(shader,source);gl.compileShader(shader);
+                    if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(shader));
+                    return shader;
+                };
+                const vertex=compile(gl.VERTEX_SHADER,`#version 300 es
+                    void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0); }`);
+                const fragment=compile(gl.FRAGMENT_SHADER,`#version 300 es
+                    precision highp float; precision highp sampler2D;
+                    uniform sampler2D sourceTex;uniform sampler2D fieldTex;uniform sampler2D edgeTex;
+                    uniform ivec2 sourceSize;uniform int outHeight;uniform float chroma;uniform float reflectance;uniform float highlight;
+                    out vec4 color;
+                    vec3 bilinear(vec2 p){
+                        p=clamp(p,vec2(0),vec2(sourceSize-1));
+                        ivec2 a=ivec2(floor(p)),b=min(a+ivec2(1),sourceSize-1);vec2 f=fract(p);
+                        return mix(mix(texelFetch(sourceTex,a,0).rgb,texelFetch(sourceTex,ivec2(b.x,a.y),0).rgb,f.x),
+                                   mix(texelFetch(sourceTex,ivec2(a.x,b.y),0).rgb,texelFetch(sourceTex,b,0).rgb,f.x),f.y);
+                    }
+                    void main(){
+                        ivec2 pos=ivec2(int(gl_FragCoord.x),outHeight-1-int(gl_FragCoord.y));
+                        vec4 m=texelFetch(fieldTex,pos,0);float edge=texelFetch(edgeTex,pos,0).r;
+                        vec3 base=vec3(bilinear(m.xy+vec2(-chroma,0)).r,bilinear(m.xy).g,bilinear(m.xy+vec2(chroma,0)).b);
+                        vec3 reflected=bilinear(m.zw);float lum=dot(reflected,vec3(.2126,.7152,.0722));
+                        color=vec4(clamp(mix(base,reflected,edge*reflectance*.72)+edge*highlight*(.025+.20*lum),0.0,1.0),1.0);
+                    }`);
+                const program=gl.createProgram();gl.attachShader(program,vertex);gl.attachShader(program,fragment);gl.linkProgram(program);
+                gl.deleteShader(vertex);gl.deleteShader(fragment);
+                if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));
+                gl.useProgram(program);
+                const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+                const texture=()=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+                    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+                    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t;};
+                this.gpuOptics={canvas,gl,program,vao,source:texture(),field:texture(),edge:texture(),mapKey:null};
+            }
+            const g=this.gpuOptics,{canvas,gl,program}=g;
+            if(gl.isContextLost())throw new Error('WebGL context lost');
+            if(canvas.width!==ow||canvas.height!==oh){canvas.width=ow;canvas.height=oh;}
+            gl.viewport(0,0,ow,oh);gl.useProgram(program);gl.bindVertexArray(g.vao);
+            const uniform=(name)=>gl.getUniformLocation(program,name);
+            gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
+            gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+            gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,g.source);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,sample);
+            gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,g.field);
+            if(g.mapKey!==map.key)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,ow,oh,0,gl.RGBA,gl.FLOAT,map.field);
+            gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,g.edge);
+            if(g.mapKey!==map.key)gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,ow,oh,0,gl.RED,gl.FLOAT,map.edge);
+            g.mapKey=map.key;
+            gl.uniform1i(uniform('sourceTex'),0);gl.uniform1i(uniform('fieldTex'),1);gl.uniform1i(uniform('edgeTex'),2);
+            gl.uniform2i(uniform('sourceSize'),sw,sh);gl.uniform1i(uniform('outHeight'),oh);
+            gl.uniform1f(uniform('chroma'),d.chromatic/100*2*strength/100);
+            gl.uniform1f(uniform('reflectance'),d.fresnel/100);gl.uniform1f(uniform('highlight'),d.edgeHighlight/100);
+            gl.drawArrays(gl.TRIANGLES,0,3);gl.finish();
+            if(gl.getError()!==gl.NO_ERROR)throw new Error('WebGL optical sampling failed');
+            return canvas;
+        }
+        opticalCPU(sc,map,ow,oh,sw,sh,d,strength){
+            this.refractCanvas??=document.createElement('canvas');const dest=this.refractCanvas;
+            if(dest.width!==ow||dest.height!==oh){dest.width=ow;dest.height=oh;}
+            const rc=dest.getContext('2d'),src=sc.getImageData(0,0,sw,sh).data;
+            if(!this.lensImage||this.lensImage.width!==ow||this.lensImage.height!==oh)this.lensImage=rc.createImageData(ow,oh);
+            const {field,edge}=map,out=this.lensImage.data,chroma=d.chromatic/100*2*strength/100;
+            const channel=(fx,fy,j)=>{
+                fx=clamp(fx,0,sw-1);fy=clamp(fy,0,sh-1);
+                const ix=Math.floor(fx),iy=Math.floor(fy),a=fx-ix,b=fy-iy;
+                const i00=(iy*sw+ix)*4,i01=(iy*sw+Math.min(sw-1,ix+1))*4;
+                const i10=(Math.min(sh-1,iy+1)*sw+ix)*4,i11=(Math.min(sh-1,iy+1)*sw+Math.min(sw-1,ix+1))*4;
+                return (src[i00+j]*(1-a)+src[i01+j]*a)*(1-b)+(src[i10+j]*(1-a)+src[i11+j]*a)*b;
+            };
+            if(!chroma&&!d.fresnel&&!d.edgeHighlight){
+                for(let k=0,p=0;k<edge.length;k++,p+=4){
+                    const fx=field[p],fy=field[p+1],ix=Math.floor(fx),iy=Math.floor(fy),a=fx-ix,b=fy-iy;
+                    const x2=Math.min(sw-1,ix+1),y2=Math.min(sh-1,iy+1);
+                    const i00=(iy*sw+ix)*4,i01=(iy*sw+x2)*4,i10=(y2*sw+ix)*4,i11=(y2*sw+x2)*4;
+                    for(let c=0;c<3;c++)out[p+c]=(src[i00+c]*(1-a)+src[i01+c]*a)*(1-b)+(src[i10+c]*(1-a)+src[i11+c]*a)*b;
+                    out[p+3]=255;
+                }
+                rc.putImageData(this.lensImage,0,0);return dest;
+            }
+            for(let k=0,p=0;k<edge.length;k++,p+=4){
+                let r=0,g=0,b=0,shine=0,reflect=0;
+                if(d.fresnel||d.edgeHighlight){
+                    r=channel(field[p+2],field[p+3],0);g=channel(field[p+2],field[p+3],1);b=channel(field[p+2],field[p+3],2);
+                    reflect=edge[k]*d.fresnel/100*.72;
+                    shine=edge[k]*d.edgeHighlight/100*(6.375+.20*(.2126*r+.7152*g+.0722*b));
+                }
+                for(let j=0;j<3;j++){
+                    const base=channel(field[p]+(j-1)*chroma,field[p+1],j);
+                    out[p+j]=base*(1-reflect)+[r,g,b][j]*reflect+shine;
+                }out[p+3]=255;
+            }
+            rc.putImageData(this.lensImage,0,0);return dest;
+        }
         opticalBackdrop(x,y,w,h,r,strength,blur){
             const d=this.design(),W=this.canvas.width,H=this.canvas.height,scale=Math.min(1,1000/Math.max(W,H));
             const sw=Math.max(1,Math.round(W*scale)),sh=Math.max(1,Math.round(H*scale));
-            if(!this.sampleCanvas)this.sampleCanvas=document.createElement('canvas');
-            const sample=this.sampleCanvas;
+            this.sampleCanvas??=document.createElement('canvas');const sample=this.sampleCanvas;
             if(sample.width!==sw||sample.height!==sh){sample.width=sw;sample.height=sh;}
             const sc=sample.getContext('2d',{willReadFrequently:true});
             sc.filter=blur?'blur('+blur*scale+'px)':'none';sc.clearRect(0,0,sw,sh);sc.drawImage(this.canvas,0,0,sw,sh);sc.filter='none';
             const sx=sw/W,sy=sh/H,left=Math.max(0,Math.floor(x*sx)),top=Math.max(0,Math.floor(y*sy));
             const right=Math.min(sw,Math.ceil((x+w)*sx)),bottom=Math.min(sh,Math.ceil((y+h)*sy));
-            const ow=right-left,oh=bottom-top;
-            if(ow<=0||oh<=0)return null;
+            const ow=right-left,oh=bottom-top;if(ow<=0||oh<=0)return null;
             const key=[sw,sh,x,y,w,h,r,strength,d.lensThickness,d.magnification,left,top,ow,oh].join(',');
             if(this.lensMap?.key!==key){
-                const u=new Float32Array(ow*oh),v=new Float32Array(ow*oh);
+                const field=new Float32Array(ow*oh*4),edge=new Float32Array(ow*oh);
                 const radius=Math.min(r,w/2,h/2),bevel=Math.max(1,Math.min(w,h)*.15*d.lensThickness/100),power=strength/100;
                 for(let j=0,k=0;j<oh;j++)for(let i=0;i<ow;i++,k++){
                     const px=(left+i+.5)/sx,py=(top+j+.5)/sy,ax=px-x-w/2,ay=py-y-h/2;
@@ -607,35 +830,49 @@
                     let nx=0,ny=0;
                     if(len>0){nx=ox/len*Math.sign(ax);ny=oy/len*Math.sign(ay);}
                     else if(qx>=qy)nx=Math.sign(ax);else ny=Math.sign(ay);
-                    const edge=clamp(distance/bevel,0,1),taper=Math.min(1,edge*2);
-                    const angle=Math.sin(Math.PI*edge)*.95*power;
+                    const slope=clamp(distance/bevel,0,1),taper=Math.min(1,slope*2);
+                    const angle=Math.sin(Math.PI*slope)*.95*power;
                     const refracted=Math.asin(Math.sin(angle)/1.46);
                     const shift=Math.tan(angle-refracted)*bevel*2.4*d.lensThickness/100;
                     const mag=.085*power*taper*d.magnification/100;
-                    u[k]=clamp((px-nx*shift-ax*mag)*sx-.5,0,sw-1);
-                    v[k]=clamp((py-ny*shift-ay*mag)*sy-.5,0,sh-1);
-                }
-                this.lensMap={key,u,v};
+                    field[4*k]=clamp((px-nx*shift-ax*mag)*sx-.5,0,sw-1);
+                    field[4*k+1]=clamp((py-ny*shift-ay*mag)*sy-.5,0,sh-1);
+                    // Schlick-style grazing reflectance across the rounded bevel.
+                    // Reflect actual nearby background light, independent of refraction.
+                    edge[k]=distance>=0&&slope<1?Math.pow(1-slope,5):0;
+                    field[4*k+2]=clamp((px+nx*bevel*.45)*sx-.5,0,sw-1);
+                    field[4*k+3]=clamp((py+ny*bevel*.45)*sy-.5,0,sh-1);
+                }this.lensMap={key,field,edge};
             }
-            if(!this.refractCanvas)this.refractCanvas=document.createElement('canvas');
-            const dest=this.refractCanvas;
-            if(dest.width!==ow||dest.height!==oh){dest.width=ow;dest.height=oh;}
-            const rc=dest.getContext('2d'),src=sc.getImageData(0,0,sw,sh).data;
-            if(!this.lensImage||this.lensImage.width!==ow||this.lensImage.height!==oh)this.lensImage=rc.createImageData(ow,oh);
-            const image=this.lensImage,out=image.data,{u,v}=this.lensMap;
-            // Bilinear sampling reduces visible steps at the glass edge.
-            for(let k=0,p=0;k<u.length;k++,p+=4){
-                const fx=u[k],fy=v[k],ix=Math.floor(fx),iy=Math.floor(fy),a=fx-ix,b=fy-iy;
-                const i00=(iy*sw+ix)*4,i01=(iy*sw+Math.min(sw-1,ix+1))*4;
-                const i10=(Math.min(sh-1,iy+1)*sw+ix)*4,i11=(Math.min(sh-1,iy+1)*sw+Math.min(sw-1,ix+1))*4;
-                for(let j=0;j<3;j++){
-                    const offset=j===1?0:Math.round((j-1)*d.chromatic/100*2*strength/100);
-                    if(offset){out[p+j]=src[(iy*sw+clamp(ix+offset,0,sw-1))*4+j];}
-                    else out[p+j]=(src[i00+j]*(1-a)+src[i01+j]*a)*(1-b)+(src[i10+j]*(1-a)+src[i11+j]*a)*b;
+            const cpu=()=>this.opticalCPU(sc,this.lensMap,ow,oh,sw,sh,d,strength);
+            const gpu=()=>this.opticalGPU(sample,this.lensMap,ow,oh,sw,sh,d,strength);
+            const requested=d.opticsBackend||'auto',choiceKey=[requested,sw,sh].join(':');
+            let dest;
+            if(requested==='cpu'){this.opticsBackendUsed='cpu';dest=cpu();}
+            else{
+                // Readback comparison on actual glass pixels; a capability probe is
+                // insufficient. Include GPU upload, sampling and transfer to Canvas.
+                if(this.opticsChoice?.key!==choiceKey){
+                    this.opticsChoice={key:choiceKey,backend:'cpu'};
+                    try{
+                        const probe=document.createElement('canvas');probe.width=ow;probe.height=oh;
+                        const pc=probe.getContext('2d',{willReadFrequently:true});
+                        const capture=(fn)=>{
+                            const begin=performance.now(),canvas=fn();
+                            pc.drawImage(canvas,0,0);const data=pc.getImageData(0,0,ow,oh).data;
+                            return {data,ms:performance.now()-begin};
+                        };
+                        gpu(); // warm shader and texture allocation
+                        const a=capture(cpu),b=capture(gpu);let max=0,total=0;
+                        for(let i=0;i<a.data.length;i++){const diff=Math.abs(a.data[i]-b.data[i]);max=Math.max(max,diff);total+=diff;}
+                        const equivalent=max<=4&&total/a.data.length<=.6;
+                        const use=equivalent&&(requested==='gpu'||b.ms<a.ms*.90);
+                        this.opticsChoice={key:choiceKey,backend:use?'gpu':'cpu',cpuMs:a.ms,gpuMs:b.ms,maxError:max,meanError:total/a.data.length,equivalent};
+                    }catch(err){this.opticsChoice.reason=String(err.message||err);}
                 }
-                out[p+3]=255;
+                try{dest=this.opticsChoice.backend==='gpu'?gpu():cpu();this.opticsBackendUsed=this.opticsChoice.backend;}
+                catch(err){this.opticsChoice.backend='cpu';this.opticsChoice.reason=String(err.message||err);dest=cpu();this.opticsBackendUsed='cpu';}
             }
-            rc.putImageData(image,0,0);
             return {canvas:dest,x:left/sx,y:top/sy,w:ow/sx,h:oh/sy};
         }
         draw(t) {
@@ -645,7 +882,8 @@
             const pulse=this.motion('pulse',.75*kick+.25*bass,t);
             const ripple=this.motion('ripple',.7*kick+.3*mid,t);
             const bgStart=performance.now();this.drawBackground(t,f);this.drawNewEffects(t,f);this.backgroundMs=performance.now()-bgStart;this.opticsMs=0;
-            const layout=this.getLayout(),{cardW,cardH,artSize,ax,ay,cx,cy,unit}=layout;
+            const spectrumStrength=this.motion('spectrum',1,t);
+            const layout=this.animatedLayout(t,f,pulse,spectrumStrength),{cardW,cardH,artSize,ax,ay,cx,cy,unit}=layout;this.lastDrawLayout=layout;
             const x=cx-cardW/2,y=cy-cardH/2,rad=unit*d.cardRadius/100;
             if(d.showCard&&d.cardOpacity>0){
                 const opacity=d.cardOpacity/100;
@@ -673,32 +911,23 @@
                 tint.addColorStop(1,'rgba(0,0,0,'+(.24*opacity)+')');
                 c.fillStyle=tint;c.fillRect(x,y,cardW,cardH);
                 if(ripple>.001){
-                    const rr=unit*(.14+.48*(1-kick));
+                    const rr=unit*(.14+.48*(1-this.featureMod('ripple',t,kick)));
                     const wave=c.createRadialGradient(cx,cy,Math.max(0,rr-unit*.07),cx,cy,rr+unit*.075);
                     wave.addColorStop(0,'rgba(255,255,255,0)');wave.addColorStop(.52,'rgba(255,255,255,'+(ripple*.17*opacity)+')');wave.addColorStop(1,'rgba(255,255,255,0)');
                     c.fillStyle=wave;c.fillRect(x,y,cardW,cardH);
                 }
                 c.restore();
-                if(d.glassMode==='refract'&&(d.edgeHighlight||d.fresnel)){
-                    c.save();rounded(c,x,y,cardW,cardH,rad);
-                    const g=c.createLinearGradient(x,y,x+cardW,y+cardH);
-                    g.addColorStop(0,'rgba(255,255,255,'+(.55*d.edgeHighlight/100)+')');
-                    g.addColorStop(.5,'rgba(255,255,255,'+(.07*d.fresnel/100)+')');
-                    g.addColorStop(1,'rgba(255,255,255,'+(.45*d.fresnel/100)+')');
-                    c.strokeStyle=g;c.lineWidth=Math.max(1,unit*.006);c.stroke();c.restore();
-                }
                 if(d.borderWidth>0&&d.borderOpacity>0){
                     rounded(c,x,y,cardW,cardH,rad);c.lineWidth=Math.max(.2,unit*.0015*d.borderWidth/100);
                     c.strokeStyle='rgba(255,255,255,'+(d.borderOpacity/100)+')';c.stroke();
                 }
             }
             // The spectrum remains independently selectable around the square.
-            const spectrumStrength=this.motion('spectrum',1,t);
             if(spectrumStrength>0){
                 const space=unit*.008,base=artSize*.013*spectrumStrength,step=artSize/24;
                 c.strokeStyle='rgba(245,242,255,.75)';c.lineWidth=unit*.0025;c.lineCap='round';c.beginPath();
                 for(let i=0;i<24;i++){
-                    const a=base+(f[4+i]||0)*spectrumStrength*unit*.032,pos=(i+.5)*step;
+                    const a=base+(this.originalResponse('spectrum')?(f[4+i]||0):(this.response('spectrum',t)??0))*spectrumStrength*unit*.032,pos=(i+.5)*step;
                     c.moveTo(ax+pos,ay-space);c.lineTo(ax+pos,ay-space-a);
                     c.moveTo(ax+artSize+space,ay+pos);c.lineTo(ax+artSize+space+a,ay+pos);
                     c.moveTo(ax+pos,ay+artSize+space);c.lineTo(ax+pos,ay+artSize+space+a);
@@ -731,7 +960,7 @@
             c.restore();
             for(const row of layout.placed)this.drawRow(row,t,f);
             if(d.markMode!=='off'){
-                c.save();c.globalAlpha=d.markOpacity/100;const size=unit*d.markSize/100,mx=W*d.markX/100,my=H*d.markY/100;
+                c.save();c.globalAlpha=d.markOpacity/100;const size=Math.min(W,H)*d.markSize/100,mx=W*d.markX/100,my=H*d.markY/100;
                 if(d.markMode==='image'&&this.mark){const width=size*this.mark.width/this.mark.height;c.drawImage(this.mark,mx-width/2,my-size/2,width,size);}
                 else if(d.markMode==='text'){typography(c,d,'mark',size);c.textAlign='center';c.textBaseline='top';c.fillStyle=d.markColor;styledText(c,d,'mark',d.markText,mx,my-size/2,size);}
                 c.restore();

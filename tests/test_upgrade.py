@@ -8,9 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-from analysis import RATE, analyze
+from analysis import RATE, analyze, classify_sections, rhythm, FPS
 from app import app, validate_config, validate_portable
-from settings import NEW_EFFECTS
+from settings import NEW_EFFECTS, font_manifest, normalize_design
 from render import dimensions
 import test_app
 from test_app import audio_bytes
@@ -58,6 +58,36 @@ class UpgradeSchemaTest(unittest.TestCase):
         self.assertEqual(info,analyze(samples))
         sparse=np.sin(2*np.pi*85*t)*((t<.08)|((t>2)&(t<2.1))|((t>6.1)&(t<6.2)))
         self.assertIsNone(analyze(sparse)["tempo"]["bpm"])
+
+
+    def test_section_roles_and_variable_tempo(self):
+        arc=np.r_[np.full(12,.1),np.linspace(.1,.95,12),np.full(12,.95),
+                  np.linspace(.95,.12,6),np.full(10,.12),np.linspace(.12,.95,10),
+                  np.full(12,.95),np.linspace(.95,.10,6),np.full(15,.10)]
+        result=classify_sections(arc)
+        self.assertEqual(result["mode"],"sections",result)
+        roles={section["label"] for section in result["sections"]}
+        self.assertTrue({"intro","build","climax","breakdown","outro"} <= roles,roles)
+        self.assertEqual(len(result["envelope"]),len(arc))
+        self.assertEqual(classify_sections(np.full(80,.4))["mode"],"energy")
+        self.assertEqual(classify_sections(np.zeros(80))["mode"],"energy")
+        kicks=np.zeros(FPS*20)
+        kicks[np.array([0,30,60,90,150,180,210,240,270])]=1
+        tempo,_=rhythm(kicks,kicks)
+        self.assertAlmostEqual(tempo["bpm"],120,delta=2)
+        self.assertEqual(tempo["ordinals"][4],5)
+        variable=np.zeros(FPS*20)
+        variable[[0,30,61,97,135,178,225,279,340,407]]=1
+        self.assertIsNone(rhythm(variable,variable)[0]["bpm"])
+
+    def test_font_manifest(self):
+        design,_=normalize_design({"titleItalic":True,"titleWeight":"700"})
+        result=font_manifest(design)
+        self.assertIn("title",result["faces"],result["warnings"])
+        face=result["faces"]["title"]
+        self.assertTrue(face["alias"].startswith("LG-") and face["data"])
+        self.assertEqual(face["weight"],"700")
+        self.assertEqual(face, font_manifest(design)["faces"]["title"])
 
 
 class UpgradeBrowserTest(unittest.TestCase):
@@ -113,6 +143,70 @@ class UpgradeBrowserTest(unittest.TestCase):
         finally:
             page.close()
 
+    def test_optical_backend_comparison(self):
+        page=self.browser.new_page()
+        try:
+            page.goto(self.url)
+            page.add_script_tag(path=str(Path(__file__).resolve().parents[1]/"static"/"scene.js"))
+            result=page.evaluate("""()=>{
+                const r=new MusicScene(document.createElement('canvas'),320,240),ctx=r.ctx;
+                const c={design:{opticsBackend:'cpu',fresnel:80,chromatic:30,edgeHighlight:60,magnification:120,lensThickness:125}};
+                r.setConfig(c);
+                for(let x=0;x<320;x++){ctx.fillStyle='rgb('+x%255+','+(x*7)%255+','+(x*3)%255+')';ctx.fillRect(x,0,1,240);}
+                const copy=surface=>{const out=document.createElement('canvas');out.width=surface.width;out.height=surface.height;const k=out.getContext('2d');k.drawImage(surface,0,0);return k.getImageData(0,0,out.width,out.height).data;};
+                const draw=()=>copy(r.opticalBackdrop(35,25,240,185,24,80,0).canvas);
+                const a=draw();
+                const knobs={};
+                for(const key of ['fresnel','chromatic','edgeHighlight','magnification','lensThickness']){
+                    r.setConfig({design:{...c.design,[key]:0}});const b=draw();
+                    knobs[key]=a.some((v,i)=>Math.abs(v-b[i])>1);
+                }
+                r.setConfig({design:{...c.design,opticsBackend:'gpu'}});const b=draw();
+                let max=0;for(let i=0;i<a.length;i++)max=Math.max(max,Math.abs(a[i]-b[i]));
+                return {knobs,max,backend:r.opticsBackendUsed,comparison:r.opticsChoice};
+            }""")
+            self.assertTrue(all(result["knobs"].values()),result)
+            self.assertLessEqual(result["max"],4,result)
+            self.assertIn(result["backend"],("cpu","gpu"))
+            if result["backend"]=="gpu": self.assertTrue(result["comparison"]["equivalent"])
+        finally:
+            page.close()
+
+    def test_manual_grid_and_static_response(self):
+        page=self.browser.new_page()
+        try:
+            page.goto(self.url)
+            page.add_script_tag(path=str(Path(__file__).resolve().parents[1]/"static"/"scene.js"))
+            result=page.evaluate("""()=>{
+                const r=new MusicScene(document.createElement('canvas'),360,640);
+                const frames=Array.from({length:601},()=>[200,180,140,110,...Array(56).fill(128)]);
+                r.setAnalysis({fps:60,frames,arc:[.2,.7,1,.4]});
+                const base={title:'Test',artist:'Artist',duration:10,start:2,end:6,intensity:80,
+                   effects:{pulse:true,spectrum:true},design:{alignX:'center',alignY:'center',showCard:false,beatMode:'manual',bpm:123,beatPhase:.113,bgRibbonsSource:'beat',bgRibbonsDivision:'2',bgRibbonsRelease:0}};
+                r.setConfig(base);
+                const indices=r.beatIndices('bgRibbons',frames,60);
+                const pulses=frames.map((_,i)=>r.response('bgRibbons',i/60)).filter(x=>x>.9).length;
+                r.draw(3);const bounds=r.lastDrawLayout.bounds;
+                r.setConfig({...base,design:{...base.design,pulseSensitivity:0}});
+                const zero=r.response('pulse',3);
+                r.setConfig({...base,design:{...base.design,pulseSource:'static'}});
+                const still=r.response('pulse',3);
+                r.setConfig({...base,design:{...base.design,pulseSource:'legacy'}});
+                const legacy=r.response('pulse',3);
+                r.setAnalysis({fps:60,frames:frames.map(row=>row.map(()=>0)),arc:[0]});
+                const silence=r.response('bgRibbons',indices[0]/60);
+                return {pulses,expected:indices.length,zero,still,legacy,silence,center:[(bounds.left+bounds.right)/2,(bounds.top+bounds.bottom)/2]};
+            }""")
+            self.assertEqual(result["pulses"],result["expected"],result)
+            self.assertEqual(result["zero"],0)
+            self.assertEqual(result["still"],0)
+            self.assertIsNone(result["legacy"])
+            self.assertEqual(result["silence"],0)
+            self.assertAlmostEqual(result["center"][0],180,places=3)
+            self.assertAlmostEqual(result["center"][1],320,places=3)
+        finally:
+            page.close()
+
     def test_video_draft_export_and_audio_isolation(self):
         page=self.browser.new_page(viewport={"width":1280,"height":800})
         try:
@@ -138,6 +232,7 @@ class UpgradeBrowserTest(unittest.TestCase):
             normalized=Path(app.config["DATA_DIR"])/"assets"/asset
             streams=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(normalized)]))["streams"]
             self.assertEqual([x["codec_type"] for x in streams],["video"])
+            self.assertEqual((streams[0]["width"],streams[0]["height"]),(160,96))
             bad=page.request.post(api+"/asset/video",multipart={"file":{"name":"bad.mp4","mimeType":"video/mp4","buffer":b"invalid"}})
             self.assertEqual(bad.status,400)
             config={"format":"916","fps":30,"start":.2,"end":.6,"intensity":50,
@@ -196,12 +291,18 @@ class UpgradeBrowserTest(unittest.TestCase):
                     for(let i=0;i<2;i++)await scene.drawAt(.2+i/fps);
                     const draw=performance.now()-start,ctx=scene.ctx;
                     const transport=[];
+                    const sample=document.createElement('canvas');sample.width=256;sample.height=256;
+                    const sc=sample.getContext('2d',{willReadFrequently:true});
+                    const crop=im=>{sc.drawImage(im,Math.round(w*.32),Math.round(h*.32),256,256,0,0,256,256);return sc.getImageData(0,0,256,256).data;};
+                    const reference=crop(scene.canvas);
                     for(const mime of ['image/jpeg','image/png']){
                         const before=performance.now(),data=scene.canvas.toDataURL(mime,.96);
-                        transport.push({mime,ms:performance.now()-before,base64Chars:data.length});
+                        const ms=performance.now()-before,image=new Image();image.src=data;await image.decode();
+                        const actual=crop(image);let sum=0;for(let i=0;i<actual.length;i++)sum+=Math.abs(actual[i]-reference[i]);
+                        transport.push({mime,ms,base64Chars:data.length,mae:sum/actual.length});
                     }
                     results.push({w,h,fps,drawMs:draw,decodeMs:scene.decodeMs,opticsMs:scene.opticsMs,
-                        canvasBytes:w*h*4,transport});
+                        canvasBytes:w*h*4,backend:scene.opticsBackendUsed,comparison:scene.opticsChoice,transport});
                     await scene.setVideo(null);
                 }
                 const gl=document.createElement('canvas').getContext('webgl2');
@@ -209,6 +310,10 @@ class UpgradeBrowserTest(unittest.TestCase):
             }""",{"url":result.json()["url"],"keys":list(NEW_EFFECTS)})
             print("Studio frame benchmark:",json.dumps(profile),flush=True)
             self.assertEqual(len(profile["cases"]),4)
+            for case in profile["cases"]:
+                self.assertEqual(case["transport"][1]["mae"],0,case)
+                self.assertIn(case["backend"],("cpu","gpu"))
+                if case["backend"]=="gpu": self.assertTrue(case["comparison"]["equivalent"])
             response=page.request.post(api+"/export",data=config)
             self.assertEqual(response.status,202,response.text())
             for _ in range(120):
@@ -224,6 +329,9 @@ class UpgradeBrowserTest(unittest.TestCase):
             freqs=np.fft.rfftfreq(len(samples),1/24000)
             self.assertGreater(spectrum[(freqs>1400)&(freqs<1600)].max(),10*spectrum[(freqs>2900)&(freqs<3100)].max())
             self.assertTrue((output.parent/"render-profile.json").is_file())
+            recorded=json.loads((output.parent/"render-profile.json").read_text())
+            self.assertGreater(recorded["peak_process_tree_rss_bytes"],0)
+            self.assertIn(recorded["optics_backend"],("cpu","gpu"))
             self.assertFalse((output.parent/"render.partial.mp4").exists())
             # Cancellation never replaces a completed export or leaves a partial file.
             response=page.request.post(api+"/export",data={**config,"start":0,"end":2,"fps":60})

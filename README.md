@@ -75,8 +75,7 @@ remain available. Normal, Screen, Add, Soft Light, Overlay and Lighten use Canva
 operations, isolated from typography/artwork.
 
 Typography supports independently selected title/artist/timestamp families, weights, italic,
-underline and strikethrough, including combinations. Fonts missing from the system inventory
-fall back to Arial on portable import; the browser selects the nearest available face/weight.
+underline and strikethrough, including combinations. Fonts missing from the system inventory fall back with warnings. Preview, PNG and MP4 load the same server-selected embeddable face (nearest weight/style); restricted fonts are not redistributed. Generic families resolve to an available server face. When none can be embedded the browser fallback may differ, with a warning.
 
 Content alignment in Liquid Glass can be Original, or independent horizontal/vertical
 canvas anchors. Centering uses the card bounds when visible and content bounds when hidden;
@@ -90,14 +89,10 @@ tempo is a conservative periodic-onset estimate with confidence, or unknown. Man
 and phase are relative to the original audio, not the clip. Beat division counts from the
 first measured onset (automatic) or manual phase. Configurable attack/release is evaluated
 from the complete feature series and cached, not applied as live-only frame smoothing.
-Auto Dynamics uses a smooth whole-track energy envelope; no fixed verse/drop classification
-is asserted for tracks with ambiguous structure. The base settings and toggles are unchanged.
+Auto Dynamics estimates sustained intro, build, climax, breakdown and outro roles using whole-track energy, texture change and onset density. It blends inferred roles with measured activity and reports the active role/confidence. Ambiguous, short, flat or sparse tracks use an energy-only envelope; no mandatory song structure. The base settings and toggles are unchanged.
 
 Video backgrounds accept MP4/WebM up to 250 MB and 20 minutes, with at most 8,847,360 input
-pixels. FFprobe verifies the container/video stream and FFmpeg normalizes to a silent,
-browser-decodable VP8 WebM with a maximum side of 1920 pixels. This is a deliberate
-compatibility/storage trade-off, not original-resolution video passthrough. Conversion is
-local and may take time. Video is anchored/cropped and filtered by the existing background
+pixels. FFprobe verifies the container/video stream. Compatible VP8/VP9/AV1 WebM or H.264 MP4 is remuxed without re-encoding, removing audio and other streams; actual Chromium decoding is checked. Other inputs normalize to high-quality VP9 WebM (CRF 18), retaining dimensions except even-pixel padding if needed, with no upscaling. Conversion is local and may take time. Size or duration truncation is rejected. Video is anchored/cropped and filtered by the existing background
 controls; source time = absolute music time × speed + offset, wrapped or held at the end.
 The preview, PNG and offline MP4 renderer seek the same silent asset before drawing. The
 export maps only the original music stream into AAC. Optical mode samples the composited
@@ -116,16 +111,12 @@ Saved drafts pin projects beyond the 24-hour temporary-project TTL and can be re
 from the originating browser's home page. Up to ten drafts are supported; discard releases
 a project's pin (normal TTL cleanup applies). The local-first server is not a multi-user
 authenticated service: restrict access to trusted clients and retain/delete the data
-directory according to your privacy needs. To clear old media, stop the server, back up
-the data directory, and remove only files no longer referenced by any draft or preset.
-Assets are not silently deleted while undo history might still reference them.
+directory according to your privacy needs. Unreferenced content-addressed media older than 24 hours is reclaimed during project cleanup or asset insertion; active/draft project leases (including undo references), saved presets and rendering jobs protect references. Invalid reference documents disable collection rather than risk data loss. Back up the entire data directory.
 
 Undo/redo stores bounded configuration snapshots and immutable media references, coalesces
 slider drags, and supports Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z outside native text editing.
-Each generated settings group has a reset; separately save a new preset or confirm an update.
-Clean preview uses browser fullscreen (Escape to exit, Space for play/pause); A/B disables
-effects only in preview without mutating the style. Main player controls use invisible
-pointer hit areas, keyboard focus and low-opacity touch affordances.
+Each group has a scoped reset, including track, style, layout, waveform and video. Resetting Track restores source metadata/artwork after confirmation; other groups retain unrelated media. New preset switching resets its managed visual controls to prevent style bleed. Save a new preset or confirm an update.
+Clean preview uses browser fullscreen with overlays hidden until the canvas is tapped/clicked (Escape or Exit; Space for play/pause). A/B disables effects only in preview without mutating the style. Main player controls are invisible by default, reveal on pointer/focus, or first touch; second touch activates.
 
 Custom export dimensions must be even, 128–4096 per side, and at most 8,847,360 pixels
 (about 34 MiB for one RGBA canvas, plus browser/optical/encoding buffers). Full HD/4K
@@ -140,9 +131,7 @@ not embedded as a giant data URL or a frame archive.
 
 CI includes synthetic media, browser scene determinism, schema/style round trips, draft
 recovery, undo/redo, MP4 music-only audio and cancellation. The short Full HD/4K 30/60 FPS
-heavy-video frame benchmark logs actual timings and canvas byte budgets, plus WebGL2
-availability, and compares JPEG/PNG transport size and time. The stable Canvas/CPU path is
-the default: a shader rewrite is not justified by a capability probe alone. NVENC is
+heavy-video frame benchmark logs actual timings and canvas byte budgets, and compares JPEG/PNG time, size and sampled decoded pixel error. Optical sampling uses a WebGL2 shader implementing the same displacement/reflection field, only selected automatically after an actual pixel-equivalence and timing comparison including transfer. CPU is always available, and non-equivalent or unavailable WebGL falls back. Export profile records the backend, comparison and sampled peak aggregate process-tree RSS (shared pages may be counted twice); psutil is used only for profiling. NVENC is
 probed for real encoding, with CPU fallback; it does not accelerate Canvas scene drawing.
 Hardware-specific RTX 3060 performance, long 4K renders and subjective review of real
 Soul/House tracks remain manual acceptance, not claimed by synthetic CI.

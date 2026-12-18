@@ -17,7 +17,7 @@ from flask import Flask, abort, jsonify, render_template, request, send_from_dir
 
 from analysis import MAX_SECONDS, analyze_file
 from render import FORMATS, Cancelled, render_video
-from settings import GROUPS, BACKGROUND_EFFECTS, NEW_EFFECTS, normalize_design, system_fonts
+from settings import GROUPS, BACKGROUND_EFFECTS, NEW_EFFECTS, normalize_design, system_fonts, font_manifest
 
 app = Flask(__name__)
 app.config.update(MAX_CONTENT_LENGTH=300 * 1024 * 1024,
@@ -25,6 +25,7 @@ app.config.update(MAX_CONTENT_LENGTH=300 * 1024 * 1024,
                   PROJECT_TTL=24 * 3600)
 LOCK = threading.RLock()
 JOBS = {}
+ACTIVE_UPLOADS = set()
 EFFECTS = ("pulse", "glow", "ripple", "waveform", "spectrum",
            "coverLight", "shimmer", "coverRipple", "coverMotion", *BACKGROUND_EFFECTS)
 COVER_POSITIONS = ("coverTop", "coverCenter", "coverBottom")
@@ -107,13 +108,14 @@ def cleanup_old_projects():
                 if uuid.UUID(hex=directory.name).hex != directory.name:
                     continue
                 job = JOBS.get(directory.name)
-                if job and job["state"] in ("queued", "rendering", "cancelling"):
+                if directory.name in ACTIVE_UPLOADS or (job and job["state"] in ("queued", "rendering", "cancelling")):
                     continue
                 if directory.stat().st_mtime < cutoff and not (directory / "draft.json").exists():
                     shutil.rmtree(directory, ignore_errors=True)
                     JOBS.pop(directory.name, None)
             except (ValueError, OSError):
                 continue
+        cleanup_assets()
 
 
 def project_info(project_id, path):
@@ -235,13 +237,54 @@ def replace_image(project_id, kind):
 
 
 ASSET_LIMIT = 2 * 1024**3
-ASSET_PATTERN = re.compile(r"[a-f0-9]{64}\.(?:png|webm)")
+ASSET_PATTERN = re.compile(r"[a-f0-9]{64}\.(?:png|webm|mp4)")
 
 
 def asset_path(asset):
     if not isinstance(asset, str) or not ASSET_PATTERN.fullmatch(asset):
         raise ValueError("Invalid asset reference.")
     return root() / "assets" / asset
+
+
+def asset_references(value):
+    if isinstance(value, dict):
+        for v in value.values():
+            yield from asset_references(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from asset_references(v)
+    elif isinstance(value, str) and ASSET_PATTERN.fullmatch(value):
+        yield value
+
+
+def cleanup_assets():
+    """Only unreferenced media older than a project lifetime may be removed.
+    A damaged reference document fails closed instead of risking user media."""
+    with LOCK:
+        folder = root() / "assets"
+        if not folder.exists():
+            return
+        try:
+            refs = set(asset_references(list_presets()))
+            for pattern in ("*/draft.json", "*/asset-lease.json"):
+                for file in root().glob(pattern):
+                    refs.update(asset_references(read_json(file)))
+            for job in JOBS.values():
+                refs.update(asset_references(job.get("assets", {})))
+        except (OSError, ValueError):
+            return
+        for p in folder.iterdir():
+            if ASSET_PATTERN.fullmatch(p.name) and not p.is_symlink() and p.name not in refs and p.stat().st_mtime < time.time()-24*3600:
+                p.unlink(missing_ok=True)
+
+
+def lease_assets(path, refs):
+    lease = path / "asset-lease.json"
+    existing = read_json(lease) if lease.exists() else []
+    # Keep every reference for the lifetime of the live project, including undo.
+    temp = lease.with_suffix(".tmp")
+    write_json(temp, sorted(set(existing) | set(refs)))
+    temp.replace(lease)
 
 
 def store_asset(source, suffix):
@@ -251,9 +294,11 @@ def store_asset(source, suffix):
         identity = hashlib.file_digest(stream, "sha256").hexdigest() + suffix
     dest = asset_path(identity)
     if not dest.exists():
+        cleanup_assets()
         if sum(p.stat().st_size for p in folder.iterdir() if p.is_file()) + source.stat().st_size > ASSET_LIMIT:
             raise ValueError("Local asset storage limit reached (2 GiB).")
         source.replace(dest)
+    os.utime(dest, None)
     return identity
 
 
@@ -263,7 +308,7 @@ def asset_media(asset):
         path = asset_path(asset)
     except ValueError:
         abort(404)
-    return send_from_directory(path.parent, path.name, mimetype="video/webm" if path.suffix==".webm" else "image/png", max_age=0)
+    return send_from_directory(path.parent, path.name, mimetype={".webm":"video/webm",".mp4":"video/mp4",".png":"image/png"}[path.suffix], max_age=0)
 
 
 @app.post("/api/projects/<project_id>/asset/<kind>")
@@ -275,40 +320,59 @@ def upload_asset(project_id, kind):
     if not file or not file.filename:
         return jsonify(error="Choose a media file."), 400
     with LOCK:
-        if JOBS.get(project_id, {}).get("state") in ("queued","rendering","cancelling"):
-            return jsonify(error="Wait for export to finish."), 409
-        source, dest = path / "asset-input", path / ("asset-new.webm" if kind=="video" else "asset-new.png")
-        try:
-            file.save(source)
-            if source.stat().st_size > (250 if kind=="video" else 25)*1024**2:
-                raise ValueError("Media exceeds 250 MB video / 25 MB image limit.")
-            if kind=="video":
-                data=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(source)],timeout=30))
-                video=next((x for x in data.get("streams",[]) if x.get("codec_type")=="video" and not x.get("disposition",{}).get("attached_pic")),None)
-                duration=float(data.get("format",{}).get("duration",0))
-                fmt=data.get("format",{}).get("format_name","")
-                if not video or not math.isfinite(duration) or not 0<duration<=MAX_SECONDS or not any(x in fmt.split(",") for x in ("mp4","webm")):
-                    raise ValueError("Choose a valid MP4 or WebM, at most 20 minutes.")
-                if video["width"]*video["height"]>4096*2160:
-                    raise ValueError("Video exceeds the 8.85 megapixel limit.")
-                # Canonical browser-decodable silent WebM; bounded disk, no frame archive.
-                ffmpeg("-i",source,"-map","0:"+str(video["index"]),"-an","-sn","-dn","-map_metadata","-1",
-                       "-vf","scale=1920:1920:force_original_aspect_ratio=decrease:force_divisible_by=2",
-                       "-c:v","libvpx","-deadline","realtime","-cpu-used","5","-crf","10","-b:v","2M",
+        if project_id in ACTIVE_UPLOADS or JOBS.get(project_id, {}).get("state") in ("queued","rendering","cancelling"):
+            return jsonify(error="Wait for the current media operation or export."), 409
+        ACTIVE_UPLOADS.add(project_id)
+    source, dest = path / "asset-input", path / ("asset-new.webm" if kind=="video" else "asset-new.png")
+    try:
+        file.save(source)
+        if source.stat().st_size > (250 if kind=="video" else 25)*1024**2:
+            raise ValueError("Media exceeds 250 MB video / 25 MB image limit.")
+        if kind=="video":
+            data=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(source)],timeout=30))
+            video=next((x for x in data.get("streams",[]) if x.get("codec_type")=="video" and not x.get("disposition",{}).get("attached_pic")),None)
+            duration=float(data.get("format",{}).get("duration",0))
+            fmt=data.get("format",{}).get("format_name","")
+            if not video or not math.isfinite(duration) or not 0<duration<=MAX_SECONDS or not any(x in fmt.split(",") for x in ("mp4","webm")):
+                raise ValueError("Choose a valid MP4 or WebM, at most 20 minutes.")
+            if video["width"]*video["height"]>4096*2160:
+                raise ValueError("Video exceeds the 8.85 megapixel limit.")
+            from render import browser_decodes_video
+            basic=["-i",source,"-map","0:"+str(video["index"]),"-an","-sn","-dn","-map_metadata","-1"]
+            codec=video.get("codec_name")
+            copied=False
+            if (codec in ("vp8","vp9","av1") and "webm" in fmt) or (codec=="h264" and "mp4" in fmt):
+                dest=dest.with_suffix(".mp4" if codec=="h264" else ".webm")
+                try:
+                    ffmpeg(*basic,"-c:v","copy",dest,timeout=120)
+                    copied=browser_decodes_video(dest)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                if not copied:
+                    dest.unlink(missing_ok=True)
+            if not copied:
+                dest=dest.with_suffix(".webm")
+                ffmpeg(*basic,"-vf","pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                       "-c:v","libvpx-vp9","-deadline","good","-cpu-used","4","-row-mt","1","-crf","18","-b:v","0",
                        "-pix_fmt","yuv420p","-fs",str(250*1024**2),dest,timeout=900)
-                # Refuse truncated normalized media rather than silently shortening clips.
-                d=float(json.loads(subprocess.check_output(["ffprobe","-v","error","-show_format","-of","json",str(dest)],timeout=30))["format"]["duration"])
-                if abs(d-duration)>max(.3,duration*.02):
-                    raise ValueError("Converted video exceeds the size limit or has invalid timestamps.")
-            else:
-                extract_cover(source,dest)
+                if not browser_decodes_video(dest):
+                    raise ValueError("The normalized video is not browser-decodable.")
+            d=float(json.loads(subprocess.check_output(["ffprobe","-v","error","-show_format","-of","json",str(dest)],timeout=30))["format"]["duration"])
+            if abs(d-duration)>max(.3,duration*.001) or dest.stat().st_size>250*1024**2:
+                raise ValueError("Converted video exceeds the size limit or has invalid timestamps.")
+        else:
+            extract_cover(source,dest)
+        with LOCK:
             asset=store_asset(dest,dest.suffix)
-            return jsonify(asset=asset,url=url_for("asset_media",asset=asset))
-        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
-            return jsonify(error=str(exc) if isinstance(exc,ValueError) else "Cannot decode media; unsupported codec or invalid file."),400
-        finally:
-            source.unlink(missing_ok=True)
-            dest.unlink(missing_ok=True)
+            lease_assets(path,[asset])
+        return jsonify(asset=asset,url=url_for("asset_media",asset=asset))
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        return jsonify(error=str(exc) if isinstance(exc,ValueError) else "Cannot decode media; unsupported codec or invalid file."),400
+    finally:
+        source.unlink(missing_ok=True)
+        dest.unlink(missing_ok=True)
+        with LOCK:
+            ACTIVE_UPLOADS.discard(project_id)
 
 
 @app.route("/api/projects/<project_id>/draft",methods=["GET","PUT","DELETE"])
@@ -335,12 +399,18 @@ def draft(project_id):
             position=float(raw.get("position",0))
             if not math.isfinite(position) or not 0<=position<=metadata["duration"]+.1:
                 raise ValueError("Invalid preview position.")
+            revision = raw.get("revision", 0)
+            if type(revision) is not int or revision < 0:
+                raise ValueError("Invalid draft revision.")
+            if file.exists() and revision and read_json(file).get("revision", 0) > revision:
+                return jsonify(status="superseded")
+            lease_assets(path, config["assets"].values())
             config.pop("warnings",None)
             # Bound saved projects independently of temporary expiration.
             if not file.exists() and sum(1 for p in root().glob("*/draft.json"))>=10:
                 return jsonify(error="Ten saved drafts maximum. Discard an old draft."),409
             temp=path/"draft.tmp"
-            write_json(temp,{"config":config,"position":position,"clip":bool(raw.get("clip"))})
+            write_json(temp,{"config":config,"position":position,"clip":bool(raw.get("clip")),"preset":str(raw.get("preset","custom"))[:40],"safeZones":bool(raw.get("safeZones")),"revision":revision})
             temp.replace(file)
             return jsonify(status="saved")
         except (AttributeError,TypeError,ValueError) as exc:
@@ -418,12 +488,18 @@ def validate_config(body, metadata):
         value = assets.get(key)
         if value is not None:
             path = asset_path(value)
-            if path.suffix != (".webm" if key=="video" else ".png"):
+            if path.suffix not in ((".webm", ".mp4") if key=="video" else (".png",)):
                 raise ValueError("Invalid asset type.")
             if path.is_file():
                 clean_assets[key] = value
             else:
                 warnings.append(f"Missing {key} asset; relink the original file.")
+    if design["backgroundSource"]=="video" and not clean_assets.get("video"):
+        warnings.append("Video missing; relink the original video. Using cover until relinked.")
+        design["backgroundSource"]="cover"
+    if design["markMode"]=="image" and not clean_assets.get("mark"):
+        warnings.append("Image signature missing; relink it.")
+        design["markMode"]="off"
     return {"format": format_id, "fps": fps, "start": start, "end": end, "intensity": intensity,
             "design": design, "warnings": warnings, "assets": clean_assets,
             "effects": {k: effects.get(k, False) for k in EFFECTS},
@@ -468,6 +544,18 @@ def validate_portable(raw):
     return {"version": 1, "settings": normalized, "background": asset,
             "track": {"title": str(track.get("title", ""))[:150], "artist": str(track.get("artist", ""))[:150]} if track is not None else None,
             "warnings": warnings}
+
+
+@app.post("/api/fonts/resolve")
+def resolve_fonts():
+    try:
+        raw=request.get_json(silent=True)
+        design, warnings=normalize_design(raw)
+        result=font_manifest(design)
+        result["warnings"] += warnings
+        return jsonify(result)
+    except (ValueError,TypeError) as exc:
+        return jsonify(error=str(exc)),400
 
 
 @app.post("/api/settings/validate")
@@ -555,6 +643,7 @@ def public_job(project_id):
     if not job:
         return {"state": "idle", "progress": 0}
     result = {k: job[k] for k in ("state", "progress", "message")}
+    result["warnings"] = job.get("warnings", [])
     if job["state"] == "done":
         result["download_url"] = url_for("download", project_id=project_id)
     return result
@@ -595,9 +684,9 @@ def start_export(project_id):
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     with LOCK:
-        if any(j["state"] in ("queued", "rendering", "cancelling") for j in JOBS.values()):
+        if project_id in ACTIVE_UPLOADS or any(j["state"] in ("queued", "rendering", "cancelling") for j in JOBS.values()):
             return jsonify(error="Another video is rendering. Wait or cancel it first."), 409
-        job = {"state": "queued", "progress": 0, "message": "Preparing export", "cancel": threading.Event()}
+        job = {"state": "queued", "progress": 0, "message": "Preparing export", "cancel": threading.Event(), "assets":config["assets"], "warnings":config["warnings"]}
         JOBS[project_id] = job
         threading.Thread(target=worker, args=(project_id, path, config, metadata, job), daemon=True).start()
         return jsonify(public_job(project_id)), 202

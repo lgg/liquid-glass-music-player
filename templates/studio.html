@@ -27,21 +27,21 @@
         <div class="preview-controls">
             <button type="button" class="secondary" id="previewPlay" aria-label="Play preview">▶</button>
             <input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Preview position">
-            <output id="previewTime">00:00</output>
+            <output id="previewTime">00:00</output><button type="button" class="secondary" id="exitPreview">Exit</button>
         </div>
         <audio id="previewAudio" preload="auto" src="{{ project.audio_url }}"></audio>
-        <div class="button-row"><button id="cleanPreview" class="secondary" type="button">Clean preview</button><button id="compare" class="secondary" type="button" aria-pressed="false">Effects A/B</button></div><p id="tempoStatus" class="muted" role="status"></p><p id="previewStatus" class="muted" role="status">Loading audio analysis…</p>
+        <div class="button-row"><button id="cleanPreview" class="secondary" type="button">Clean preview</button><button id="compare" class="secondary" type="button" aria-pressed="false">Effects A/B</button></div><p id="tempoStatus" class="muted" role="status"></p><p id="arcStatus" class="muted"></p><p id="previewStatus" class="muted" role="status">Loading audio analysis…</p>
     </section>
     <aside class="settings glass" aria-label="Video settings"><div class="button-row"><button id="undo" type="button" class="secondary" disabled>Undo</button><button id="redo" type="button" class="secondary" disabled>Redo</button><button id="discardDraft" type="button" class="secondary">Discard draft</button></div><p id="draftStatus" class="muted" role="status"></p>
         <section>
-            <h2>Track</h2>
+            <h2>Track</h2><button type="button" class="secondary full" data-reset-group="track">Reset track</button>
             <input id="coverInput" type="file" accept="image/*" hidden>
             <button type="button" id="chooseCover" class="secondary full">Change cover</button>
             <label for="title">Title</label><input id="title" type="text" maxlength="150" value="{{ project.title }}">
             <label for="artist">Artist</label><input id="artist" type="text" maxlength="150" value="{{ project.artist }}">
         </section>
         <section>
-            <h2>Style</h2>
+            <h2>Style</h2><button type="button" class="secondary full" data-reset-group="style">Reset style</button>
             <details class="settings-details">
                 <summary>Saved presets &amp; settings files</summary>
                 <label for="savedPreset">My presets</label><select id="savedPreset"><option value="">Select a saved preset</option></select>
@@ -87,7 +87,7 @@
             </details>
         </section>
         <section>
-            <h2>Layout</h2>
+            <h2>Layout</h2><button type="button" class="secondary full" data-reset-group="layout">Reset layout</button>
             <label for="titlePosition">Track title position</label>
             <select id="titlePosition"><option value="original">Original position</option><option value="above">Above cover</option><option value="coverTop">Inside cover — top</option><option value="coverCenter">Inside cover — center</option><option value="coverBottom">Inside cover — bottom</option></select>
             <label for="artistPosition">Artist position</label>
@@ -101,7 +101,7 @@
             </div>
         </section>
         <section id="waveformSettings">
-            <h2>Waveform</h2>
+            <h2>Waveform</h2><button type="button" class="secondary full" data-reset-group="waveform">Reset waveform</button>
             <label for="waveformPosition">Position</label>
             <select id="waveformPosition"><option value="underTitle">Under track info</option><option value="center" selected>Center of free space</option><option value="aboveProgress">Above progress bar</option><option value="coverTop">Inside cover — top</option><option value="coverCenter">Inside cover — center</option><option value="coverBottom">Inside cover — bottom</option></select>
             <div class="inline-label"><label for="waveformHeight">Height</label><output id="waveformHeightValue">100%</output></div>
@@ -116,7 +116,7 @@
         <section>
             <details class="settings-details">
                 <summary>{{ group }}</summary>
-                <button type="button" class="secondary full" data-reset-group>Reset {{ group }}</button>
+                <button type="button" class="secondary full" data-reset-group="{{ group }}">Reset {{ group }}</button>
                 {% for key, spec in fields.items() %}{{ design_field(key, spec) }}{% endfor %}
                 {% if group == 'Presentation' %}
                 <input type="file" id="markInput" accept="image/*" hidden>
@@ -143,7 +143,7 @@
         {% endif %}
         {% endfor %}
         <section>
-            <h2>Video</h2><button type="button" class="secondary full" data-reset-group>Reset video settings</button>
+            <h2>Video</h2><button type="button" class="secondary full" data-reset-group="video">Reset video settings</button>
             <label for="format">Aspect ratio</label>
             <select id="format"><option value="916" selected>9:16 — Reels / Shorts</option><option value="169">16:9 — YouTube</option><option value="11">1:1 — Square</option></select>
             <label for="fps">Frame rate</label><select id="fps"><option value="30">30 FPS</option><option value="60" selected>60 FPS</option></select>

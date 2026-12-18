@@ -32,6 +32,24 @@
         try { await audio.play(); } catch (_) { update(); }
     }
     function toggle() { audio.paused ? play() : audio.pause(); }
+    // Touch: first tap reveals this hit target, second tap activates it.
+    // Mouse and keyboard keep single-activation semantics.
+    const targets=[document.querySelector('.player-back'),button].filter(Boolean);
+    let touchTarget=null,touchTimer;
+    const hideTouch=()=>{clearTimeout(touchTimer);targets.forEach(el=>el.classList.remove('revealed'));touchTarget=null;};
+    for(const target of targets){
+        let touch=false;
+        target.addEventListener('pointerdown',e=>{touch=e.pointerType==='touch';});
+        target.addEventListener('click',e=>{
+            if((e.pointerType==='touch'||touch)&&touchTarget!==target){
+                e.preventDefault();e.stopImmediatePropagation();hideTouch();
+                touchTarget=target;target.classList.add('revealed');
+                touchTimer=setTimeout(hideTouch,3500);
+            }else if(touchTarget===target){hideTouch();}
+            touch=false;
+        },true);
+    }
+    document.addEventListener('pointerdown',e=>{if(!targets.some(t=>t.contains(e.target)))hideTouch();});
     button.addEventListener('click', toggle);
     for (const event of ['timeupdate','loadedmetadata','play','pause','ended']) audio.addEventListener(event, update);
     document.addEventListener('keydown', e => {

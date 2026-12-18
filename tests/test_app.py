@@ -226,6 +226,7 @@ class IntegrationTest(unittest.TestCase):
             # Exercise new settings, actual optical pixel displacement, and portable styles.
             optical=page.evaluate("""() => {
                 const scene=new window.MusicScene(document.createElement('canvas'),200,300);
+                scene.setConfig({design:{opticsBackend:'cpu'}});
                 const c=scene.ctx;
                 for(let x=0;x<200;x++){c.fillStyle='rgb('+x+',0,0)';c.fillRect(x,0,1,300);}
                 const a=scene.opticalBackdrop(20,40,160,220,15,0,0);
