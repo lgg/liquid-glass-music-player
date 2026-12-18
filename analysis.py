@@ -31,6 +31,26 @@ def normalized(values):
     return np.clip(values / np.maximum(ceiling, 1e-5), 0, 1)
 
 
+def rhythm(kick, energy):
+    """Conservative periodicity estimate from actual onset times, not a forced BPM."""
+    peaks = np.flatnonzero((kick > .3) & (kick > np.r_[0, kick[:-1]]))
+    result = {"bpm": None, "phase": 0, "confidence": 0, "beats": []}
+    if len(peaks) >= 5:
+        gaps = np.diff(peaks) / FPS
+        period = float(np.median(gaps))
+        if .25 <= period <= 1.5:
+            error = np.abs(gaps-period)/period
+            confidence = float(np.mean(error < .10))
+            if confidence >= .75:
+                result.update(bpm=round(60/period, 2), phase=float(peaks[0]/FPS),
+                              confidence=round(confidence, 2), beats=(peaks/FPS).tolist())
+    # One sample per second, preserving the whole track's musical arc.
+    raw = np.array([np.mean(energy[i:i+FPS]) for i in range(0,len(energy),FPS)])
+    peak = float(np.percentile(raw, 95)) if len(raw) else 0
+    arc = np.clip(raw/max(peak, 1e-6), 0, 1)
+    return result, np.round(arc, 4).tolist()
+
+
 def analyze(samples):
     """Return one feature row per 1/60s; row = kick, bass, mid, treble, 24 bands."""
     duration = len(samples) / RATE
@@ -74,7 +94,8 @@ def analyze(samples):
         peaks = np.take_along_axis(chunks, np.argmax(np.abs(chunks), axis=2, keepdims=True), axis=2)[..., 0]
         wave[start:start + len(peaks)] = (np.clip(peaks / reference, -1, 1) + 1) / 2
     result = np.column_stack((kick, levels, wave))
-    return {"fps": FPS, "duration": duration,
+    tempo, arc = rhythm(kick, np.mean(energy[:, :3], axis=1))
+    return {"fps": FPS, "duration": duration, "tempo": tempo, "arc": arc,
             "frames": np.rint(np.clip(result, 0, 1) * 255).astype(np.uint8).tolist()}
 
 

@@ -7,6 +7,8 @@
 {% if spec.type == 'font' %}{% for name in fonts %}<option value="{{ name }}" {% if name == spec.default %}selected{% endif %}>{{ name }}</option>{% endfor %}
 {% else %}{% for value, label in spec.options %}<option value="{{ value }}" {% if value == spec.default %}selected{% endif %}>{{ label }}</option>{% endfor %}{% endif %}
 </select>
+{% elif spec.type == 'text' %}
+<label for="design-{{ key }}">{{ spec.label }}</label><input id="design-{{ key }}" data-design="{{ key }}" maxlength="150" type="text" value="{{ spec.default }}">
 {% elif spec.type == 'range' %}
 <div class="inline-label"><label for="design-{{ key }}">{{ spec.label }}</label><output data-design-output="{{ key }}" data-unit="{{ spec.unit }}">{{ spec.default }}{{ spec.unit }}</output></div>
 <input type="range" id="design-{{ key }}" data-design="{{ key }}" min="{{ spec.min }}" max="{{ spec.max }}" step="{{ spec.step }}" value="{{ spec.default }}">
@@ -28,9 +30,9 @@
             <output id="previewTime">00:00</output>
         </div>
         <audio id="previewAudio" preload="auto" src="{{ project.audio_url }}"></audio>
-        <p id="previewStatus" class="muted" role="status">Loading audio analysis…</p>
+        <div class="button-row"><button id="cleanPreview" class="secondary" type="button">Clean preview</button><button id="compare" class="secondary" type="button" aria-pressed="false">Effects A/B</button></div><p id="tempoStatus" class="muted" role="status"></p><p id="previewStatus" class="muted" role="status">Loading audio analysis…</p>
     </section>
-    <aside class="settings glass" aria-label="Video settings">
+    <aside class="settings glass" aria-label="Video settings"><div class="button-row"><button id="undo" type="button" class="secondary" disabled>Undo</button><button id="redo" type="button" class="secondary" disabled>Redo</button><button id="discardDraft" type="button" class="secondary">Discard draft</button></div><p id="draftStatus" class="muted" role="status"></p>
         <section>
             <h2>Track</h2>
             <input id="coverInput" type="file" accept="image/*" hidden>
@@ -45,7 +47,7 @@
                 <label for="savedPreset">My presets</label><select id="savedPreset"><option value="">Select a saved preset</option></select>
                 <div class="button-row"><button type="button" class="secondary" id="loadPreset">Load</button><button type="button" class="secondary" id="deletePreset">Delete</button></div>
                 <label for="presetName">Preset name</label><input id="presetName" maxlength="100" placeholder="My visual style">
-                <button type="button" id="savePreset" class="secondary full">Save as preset</button>
+                <button type="button" id="savePreset" class="secondary full">Save as new preset</button><button type="button" id="updatePreset" class="secondary full">Update selected preset</button>
                 <label class="switch">Include / apply track text<input id="includeTrack" type="checkbox"><span aria-hidden="true"></span></label>
                 <div class="button-row"><button type="button" id="exportSettings" class="secondary">Export JSON</button><button type="button" id="importSettings" class="secondary">Import JSON</button></div>
                 <input type="file" id="settingsInput" accept=".json,application/json" hidden>
@@ -55,7 +57,7 @@
             <select id="preset">
                 <option value="classic">Classic</option><option value="liquid" selected>Liquid Pulse</option>
                 <option value="deep">Deep House</option><option value="club">Club</option>
-                <option value="spectrum">Spectrum</option><option value="luxury">Luxury House</option><option value="custom">Custom</option>
+                <option value="spectrum">Spectrum</option><option value="luxury">Luxury House</option><option value="velvet">Velvet Soul</option><option value="intimate">Intimate Groove</option><option value="glass">Deep Glass</option><option value="midnight">Midnight Luxury</option><option value="custom">Custom</option>
             </select>
             <div class="effect-list">
                 <label class="switch">Bass Pulse<input type="checkbox" data-effect="pulse" checked><span aria-hidden="true"></span></label>
@@ -76,7 +78,7 @@
             <details class="advanced-effects">
                 <summary>Individual effect intensity</summary>
                 <p class="muted">Each adjusted effect overrides the global intensity. Reset restores the global value.</p>
-                {% for key, label in [('pulse', 'Bass Pulse'), ('glow', 'Ambient Glow'), ('ripple', 'Liquid Ripple'), ('waveform', 'Waveform'), ('spectrum', 'Spectrum Aura'), ('coverLight', 'Cover Light Pulse'), ('shimmer', 'Glass Shimmer'), ('coverRipple', 'Cover Ripple'), ('coverMotion', 'Cover Motion'), ('bgPulse', 'Background Pulse'), ('bgLight', 'Background Light'), ('bgRipple', 'Background Ripple'), ('bgMotion', 'Background Motion'), ('bgShimmer', 'Background Shimmer'), ('bgBokeh', 'Bokeh'), ('bgRays', 'Light Rays')] %}
+                {% for key, label in [('pulse', 'Bass Pulse'), ('glow', 'Ambient Glow'), ('ripple', 'Liquid Ripple'), ('waveform', 'Waveform'), ('spectrum', 'Spectrum Aura'), ('coverLight', 'Cover Light Pulse'), ('shimmer', 'Glass Shimmer'), ('coverRipple', 'Cover Ripple'), ('coverMotion', 'Cover Motion'), ('bgPulse', 'Background Pulse'), ('bgLight', 'Background Light'), ('bgRipple', 'Background Ripple'), ('bgMotion', 'Background Motion'), ('bgShimmer', 'Background Shimmer'), ('bgBokeh', 'Bokeh'), ('bgRays', 'Light Rays')] + (new_effects.items()|list) %}
                 <div class="effect-intensity-row" data-intensity-row="{{ key }}">
                     <div class="inline-label"><label for="strength-{{ key }}">{{ label }}</label><output id="value-{{ key }}">35%</output><button type="button" class="reset-intensity" data-reset="{{ key }}" hidden>Reset</button></div>
                     <input type="range" id="strength-{{ key }}" data-strength="{{ key }}" min="0" max="100" step="1" value="35">
@@ -114,10 +116,16 @@
         <section>
             <details class="settings-details">
                 <summary>{{ group }}</summary>
+                <button type="button" class="secondary full" data-reset-group>Reset {{ group }}</button>
                 {% for key, spec in fields.items() %}{{ design_field(key, spec) }}{% endfor %}
+                {% if group == 'Presentation' %}
+                <input type="file" id="markInput" accept="image/*" hidden>
+                <button type="button" class="secondary full" id="chooseMark">Choose logo image</button>
+                {% endif %}
                 {% if group == 'Background' %}
                 <input type="file" id="backgroundInput" accept="image/*" hidden>
                 <button type="button" class="secondary full" id="chooseBackground">Choose background image</button>
+                <input type="file" id="videoInput" accept=".mp4,.webm,video/mp4,video/webm" hidden><button type="button" class="secondary full" id="chooseVideo">Choose / relink background video</button>
                 <h3 class="section-label">Background effects</h3>
                 <div class="effect-list">
                 <label class="switch">Background Pulse<input type="checkbox" data-effect="bgPulse"><span aria-hidden="true"></span></label>
@@ -127,6 +135,7 @@
 <label class="switch">Background Shimmer<input type="checkbox" data-effect="bgShimmer"><span aria-hidden="true"></span></label>
 <label class="switch">Bokeh<input type="checkbox" data-effect="bgBokeh"><span aria-hidden="true"></span></label>
 <label class="switch">Light Rays<input type="checkbox" data-effect="bgRays"><span aria-hidden="true"></span></label>
+                {% for key, label in new_effects.items() %}<label class="switch">{{ label }}<input type="checkbox" data-effect="{{ key }}"><span aria-hidden="true"></span></label>{% endfor %}
                 </div>
                 {% endif %}
             </details>
@@ -134,7 +143,7 @@
         {% endif %}
         {% endfor %}
         <section>
-            <h2>Video</h2>
+            <h2>Video</h2><button type="button" class="secondary full" data-reset-group>Reset video settings</button>
             <label for="format">Aspect ratio</label>
             <select id="format"><option value="916" selected>9:16 — Reels / Shorts</option><option value="169">16:9 — YouTube</option><option value="11">1:1 — Square</option></select>
             <label for="fps">Frame rate</label><select id="fps"><option value="30">30 FPS</option><option value="60" selected>60 FPS</option></select>

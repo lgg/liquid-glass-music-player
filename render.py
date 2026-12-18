@@ -2,6 +2,12 @@
 import base64
 import math
 import subprocess
+import json
+import time
+import re
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 FORMATS = {"916": (1080, 1920), "169": (1920, 1080), "11": (1080, 1080)}
@@ -18,6 +24,9 @@ class EncoderError(RuntimeError):
 
 
 def dimensions(config):
+    design = config.get("design", {})
+    if design.get("resolution") == "custom":
+        return int(design["customWidth"]), int(design["customHeight"])
     width, height = FORMATS[config["format"]]
     factor = 2 if config.get("design", {}).get("resolution") == "2160" else 1
     return width * factor, height * factor
@@ -45,21 +54,39 @@ def render_frames(page, project, config, output, encoder, progress, cancel, erro
     crf = QUALITY.get(config.get("design", {}).get("quality"), 18)
     codec = (["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", str(crf), "-b:v", "0"]
              if encoder == "nvidia" else ["-c:v", "libx264", "-preset", "fast", "-crf", str(crf)])
-    cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "image2pipe", "-vcodec", "mjpeg",
+    design = config.get("design", {})
+    lossless = design.get("transport") == "png"
+    length = end-start
+    fades = ["apad"]
+    fi, fo = min(length,design.get("audioFadeIn",0)), min(length,design.get("audioFadeOut",0))
+    if fi:
+        fades.append(f"afade=t=in:st=0:d={fi}")
+    if fo:
+        fades.append(f"afade=t=out:st={length-fo}:d={fo}")
+    cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "image2pipe", "-vcodec", "png" if lossless else "mjpeg",
            "-framerate", str(fps), "-i", "pipe:0", "-ss", str(start), "-i", str(project / "original"),
            "-map", "0:v:0", "-map", "1:a:0", "-t", str(end-start), *codec, "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "320k", "-ac", "2", "-af", "apad", "-movflags", "+faststart", str(output)]
+           "-c:a", "aac", "-b:a", "320k", "-ac", "2", "-af", ",".join(fades), "-movflags", "+faststart", str(output)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=error_log)
+    metrics = {"draw_seconds":0., "decode_seconds":0., "optics_seconds":0., "background_seconds":0., "transport_seconds":0., "encode_finalize_seconds":0.}
     try:
         for i in range(count):
             if cancel.is_set():
                 raise Cancelled()
-            frame = page.evaluate("""t => {
-                window.renderer.draw(t);
-                return window.renderer.canvas.toDataURL('image/jpeg', 0.96).split(',')[1];
-            }""", start + i / fps)
+            before=time.perf_counter()
+            frame = page.evaluate("""async ({t,lossless}) => {
+                const before=performance.now();await window.renderer.drawAt(t);
+                const drawn=performance.now(),r=window.renderer;
+                const data=window.renderer.canvas.toDataURL(lossless?'image/png':'image/jpeg', 0.96).split(',')[1];
+                return {data, transport:(performance.now()-drawn)/1000,draw:(drawn-before-r.decodeMs)/1000,decode:r.decodeMs/1000,optics:r.opticsMs/1000,background:r.backgroundMs/1000};
+            }""", {"t":start + i / fps,"lossless":lossless})
+            for stage in ("draw","decode","optics","background"):
+                metrics[stage+"_seconds"] += frame[stage]
+            metrics["transport_seconds"] += max(0,time.perf_counter()-before-frame["draw"]-frame["decode"]-frame["transport"])
+            before=time.perf_counter()
             try:
-                proc.stdin.write(base64.b64decode(frame))
+                proc.stdin.write(base64.b64decode(frame['data']))
+                metrics['transport_seconds'] += time.perf_counter()-before+frame['transport']
             except OSError as exc:
                 raise EncoderError("FFmpeg encoder stopped.") from exc
             if i % max(1, fps//4) == 0:
@@ -72,12 +99,20 @@ def render_frames(page, project, config, output, encoder, progress, cancel, erro
         if cancel.is_set():
             raise Cancelled()
         try:
-            if proc.wait(timeout=120):
+            before=time.perf_counter()
+            while proc.poll() is None:
+                if cancel.wait(.15):
+                    raise Cancelled()
+                if time.perf_counter()-before>120:
+                    raise EncoderError("FFmpeg encoder timed out.")
+            metrics["encode_finalize_seconds"]=time.perf_counter()-before
+            if proc.returncode:
                 raise EncoderError("FFmpeg encoder failed.")
         except subprocess.TimeoutExpired as exc:
             raise EncoderError("FFmpeg encoder timed out.") from exc
         if not output.is_file() or output.stat().st_size == 0:
             raise EncoderError("FFmpeg produced an empty video.")
+        return metrics
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -87,6 +122,66 @@ def render_frames(page, project, config, output, encoder, progress, cancel, erro
                 proc.stdin.close()
             except OSError:
                 pass
+
+
+@contextmanager
+def local_scene_server(paths):
+    """Serve only this render's media on an ephemeral loopback port, streaming bounded chunks."""
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            name=self.path.lstrip("/")
+            if name=="scene":
+                data=b'<canvas id="scene"></canvas>'
+                self.send_response(200)
+                self.send_header("Content-Type","text/html")
+                self.send_header("Content-Length",str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            path=paths.get(name)
+            if path is None:
+                self.send_error(404)
+                return
+            size=path.stat().st_size
+            match=re.fullmatch(r"bytes=(\d+)-(\d*)",self.headers.get("Range",""))
+            start=int(match[1]) if match else 0
+            end=min(size-1,int(match[2]) if match and match[2] else size-1)
+            if start>=size or start>end:
+                self.send_response(416)
+                self.send_header("Content-Range",f"bytes */{size}")
+                self.end_headers()
+                return
+            self.send_response(206 if match else 200)
+            self.send_header("Content-Type","video/webm" if path.suffix==".webm" else "image/png")
+            self.send_header("Accept-Ranges","bytes")
+            self.send_header("Content-Length",str(end-start+1))
+            if match:
+                self.send_header("Content-Range",f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            try:
+                with path.open("rb") as stream:
+                    stream.seek(start)
+                    remaining=end-start+1
+                    while remaining:
+                        chunk=stream.read(min(remaining,64*1024))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining-=len(chunk)
+            except (BrokenPipeError,ConnectionResetError):
+                pass
+    server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    thread=threading.Thread(target=server.serve_forever,daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
 
 
 def render_video(project, config, analysis, metadata, progress, cancel):
@@ -103,25 +198,34 @@ def render_video(project, config, analysis, metadata, progress, cancel):
     if fallback:
         progress(.01, "NVENC unavailable · using CPU")
     output.unlink(missing_ok=True)
+    paths={}
+    for kind, asset in config.get("assets",{}).items():
+        if re.fullmatch(r"[a-f0-9]{64}\.(?:png|webm)",asset):
+            path=project.parent/"assets"/asset
+            if path.is_file():
+                paths[kind]=path
     try:
-        with (project / "render.log").open("wb") as error_log, sync_playwright() as pw:
+        with local_scene_server(paths) as origin, (project / "render.log").open("wb") as error_log, sync_playwright() as pw:
             if cancel.is_set():
                 raise Cancelled()
             browser = pw.chromium.launch(headless=True)
             try:
                 page = browser.new_page(viewport={"width": width, "height": height})
-                page.set_content('<canvas id="scene"></canvas>')
+                page.goto(origin+"/scene")
                 page.add_script_tag(path=str(SCENE))
-                page.evaluate("""async ({width,height,config,analysis,cover,background}) => {
+                page.evaluate("""async ({width,height,config,analysis,cover,background,video,mark}) => {
                     window.renderer=new window.MusicScene(document.getElementById('scene'),width,height);
                     window.renderer.setConfig(config);
-                    await Promise.all([window.renderer.setCover(cover),window.renderer.setBackground(background)]);
+                    await Promise.all([window.renderer.setCover(cover),window.renderer.setBackground(background),window.renderer.setVideo(video),window.renderer.setMark(mark)]);
                     window.renderer.setAnalysis(analysis);
                     await document.fonts.ready;
                 }""", {"width": width, "height": height, "config": scene_config, "analysis": analysis,
-                       "cover": image_url(project / "cover.png"), "background": image_url(project / "background.png")})
+                       "cover": origin+"/cover" if "cover" in paths else image_url(project / "cover.png"),
+                       "background": origin+"/background" if "background" in paths else image_url(project / "background.png"),
+                       "video": origin+"/video" if "video" in paths else None,
+                       "mark": origin+"/mark" if "mark" in paths else None})
                 try:
-                    render_frames(page, project, config, output, encoder, progress, cancel, error_log)
+                    metrics=render_frames(page, project, config, output, encoder, progress, cancel, error_log)
                 except EncoderError:
                     if encoder != "nvidia" or cancel.is_set():
                         raise
@@ -129,12 +233,13 @@ def render_video(project, config, analysis, metadata, progress, cancel):
                     encoder = "cpu"
                     output.unlink(missing_ok=True)
                     progress(.01, "NVENC failed · retrying with CPU")
-                    render_frames(page, project, config, output, encoder, progress, cancel, error_log)
+                    metrics=render_frames(page, project, config, output, encoder, progress, cancel, error_log)
             finally:
                 browser.close()
         if cancel.is_set():
             raise Cancelled()
         output.replace(project / "render.mp4")
+        (project / "render-profile.json").write_text(json.dumps({**metrics,"audio_analysis_seconds":metadata.get("analysis_seconds"),"width":width,"height":height,"fps":config["fps"],"encoder":encoder}),encoding="utf-8")
         return "CPU fallback" if fallback else ("NVIDIA NVENC" if encoder == "nvidia" else "CPU")
     finally:
         output.unlink(missing_ok=True)
