@@ -42,6 +42,13 @@
         }
         return result;
     }
+    const defaults={titlePosition:'original',artistPosition:'original',progressPosition:'original',
+        showTimestamps:true,timestampSize:100,waveformPosition:'center',waveformHeight:100,
+        waveformThickness:100,waveformOpacity:78};
+    const coverZones=['coverTop','coverCenter','coverBottom'];
+    const gap=h=>({kind:'gap',height:h});
+    const rowsHeight=rows=>rows.reduce((sum,row)=>sum+row.height,0);
+    function font(size,weight='400'){return weight+' '+Math.round(size)+'px Arial,sans-serif';}
     class MusicScene {
         constructor(canvas,width,height) {
             this.canvas=canvas;
@@ -53,9 +60,10 @@
         }
         resize(width,height) {
             this.canvas.width=width; this.canvas.height=height;
+            this.cachedLayout=null;
             this.makeBackground();
         }
-        setConfig(config) { this.config=config; }
+        setConfig(config) { this.config=config; this.cachedLayout=null; }
         setAnalysis(analysis) { this.analysis=analysis; }
         async setCover(url) {
             if (!url) { this.cover=null; this.makeBackground(); return; }
@@ -92,14 +100,220 @@
             const i=Math.floor(pos),f=pos-i,a=frames[i],b=frames[Math.min(i+1,frames.length-1)];
             return a.map((v,j)=>(v+(b[j]-v)*f)/255);
         }
+        effectStrength(key) {
+            if (!this.config.effects?.[key]) return 0;
+            const override=this.config.effectIntensities?.[key];
+            return clamp(Number(override??this.config.intensity)||0,0,100)/100;
+        }
+        getLayout() {
+            if(this.cachedLayout)return this.cachedLayout;
+            const c=this.ctx,W=this.canvas.width,H=this.canvas.height,u=Math.min(W,H);
+            const config=this.config,l={...defaults,...config.layout},e=config.effects||{};
+            const portrait=H>W*1.25,landscape=W>H*1.25;
+            const cx=portrait?W*.465:W*.5,cy=portrait?H*.44:H*.5;
+            const hasOriginalText=(l.titlePosition==='original'&&String(config.title||'').trim())||
+                (l.artistPosition==='original'&&String(config.artist||'').trim());
+            // Keep the upstream wide two-column composition unless track info is moved off that column.
+            const side=landscape&&!!hasOriginalText;
+            const cardW=side?W*.78:portrait?W*.78:landscape?H*.72:W*.65;
+            const artSize=side?H*.46:cardW*.79;
+            const pad=side?u*.06:u*.055,inner=u*.035;
+            const textW=side?cardW-u*.095-artSize-u*.065-u*.075:cardW-pad*2;
+            const titleSize=u*(side ? .052 : .036),artistSize=u*(side ? .028 : .024);
+            const timestampSize=artistSize*l.timestampSize/100;
+            const barH=Math.max(2,u*.004),timeH=l.showTimestamps?timestampSize*1.12+u*.009:0;
+            const progressRow={kind:'progress',height:timeH+barH,barH,timeH,timestampSize};
+            const amplitude=u*.055*l.waveformHeight/100*this.effectStrength('waveform');
+            const lineWidth=Math.max(.2,u*.002*l.waveformThickness/100);
+            const waveRow={kind:'wave',height:Math.max(u*.027,amplitude+lineWidth+u*.008),amplitude,lineWidth};
+            const textRow=(kind,width)=>{
+                const isTitle=kind==='title',value=String(config[kind]||'');
+                if(!value.trim())return null;
+                const size=isTitle?titleSize:artistSize;
+                c.font=font(size,isTitle?'600':'400');
+                const lines=wrapText(c,value,width,isTitle?2:1);
+                return {kind,size,lines,height:lines.length*size*1.12};
+            };
+            const textRows=(zone,width)=>{
+                const rows=[];
+                for(const key of ['title','artist']){
+                    if(l[key+'Position']!==zone)continue;
+                    const row=textRow(key,width);
+                    if(row){if(rows.length)rows.push(gap(u*.009));rows.push(row);}
+                }
+                return rows;
+            };
+            const append=(target,items,spacing=u*.012)=>{
+                if(!items.length)return;
+                if(target.length&&spacing)target.push(gap(spacing));
+                target.push(...items);
+            };
+            const aboveRows=textRows('above',artSize);
+            const overlayGroups={};
+            for(const zone of coverZones){
+                const rows=textRows(zone,artSize-inner*2);
+                if(e.waveform&&(l.waveformPosition===zone||
+                    (l.waveformPosition==='aboveProgress'&&l.progressPosition===zone)))append(rows,[waveRow]);
+                if(l.progressPosition===zone)append(rows,[progressRow]);
+                overlayGroups[zone]=rows;
+            }
+            const directRows=[];
+            if(l.progressPosition==='belowCover'){
+                if(e.waveform&&l.waveformPosition==='aboveProgress')directRows.push(waveRow,gap(u*.008));
+                directRows.push(progressRow);
+            }
+            const infoRows=textRows('original',textW);
+            const progressOriginal=l.progressPosition==='original';
+            const waveOutside=e.waveform&&!coverZones.includes(l.waveformPosition)&&
+                !(l.waveformPosition==='aboveProgress'&&l.progressPosition!=='original');
+            const free=infoRows.length?u*.07:u*.018;
+            if(waveOutside){
+                if(l.waveformPosition==='underTitle')append(infoRows,[waveRow],u*.009);
+                else if(l.waveformPosition==='center')append(infoRows,[waveRow],free/2);
+                else append(infoRows,[waveRow],free);
+            }
+            if(progressOriginal){
+                let space=free;
+                if(waveOutside&&l.waveformPosition==='center')space=free/2;
+                if(waveOutside&&l.waveformPosition==='aboveProgress')space=u*.006;
+                append(infoRows,[progressRow],space);
+            }
+            const overlays=[],placed=[];
+            const place=(rows,x,y,width,align,target=placed)=>{
+                for(const row of rows){
+                    if(row.kind!=='gap') target.push({...row,x,y,width,align});
+                    y+=row.height;
+                }
+                return y;
+            };
+            let artX,artY,cardH;
+            const aboveHeight=rowsHeight(aboveRows)+(aboveRows.length?u*.02:0);
+            const directHeight=rowsHeight(directRows)+(directRows.length?u*.021:0);
+            const artGroupHeight=aboveHeight+artSize+directHeight;
+            if(side){
+                const infoHeight=rowsHeight(infoRows);
+                cardH=Math.max(u*.65,artGroupHeight+pad*2,infoHeight+pad*2);
+                artX=cx-cardW/2+u*.095;
+                artY=cy-artGroupHeight/2+aboveHeight;
+                place(aboveRows,artX,artY-aboveHeight,artSize,'center');
+                place(directRows,artX,artY+artSize+(directRows.length?u*.021:0),artSize,'center');
+                place(infoRows,artX+artSize+u*.065,cy-infoHeight/2,textW,'left');
+            }else{
+                const infoHeight=rowsHeight(infoRows);
+                const infoGap=infoRows.length?(hasOriginalText?u*.055:u*.024):0;
+                cardH=pad*2+artGroupHeight+infoGap+infoHeight;
+                artX=cx-artSize/2;
+                artY=cy-cardH/2+pad+aboveHeight;
+                place(aboveRows,artX,artY-aboveHeight,artSize,'center');
+                place(directRows,artX,artY+artSize+(directRows.length?u*.021:0),artSize,'center');
+                place(infoRows,cx-textW/2,artY+artSize+directHeight+infoGap,textW,'center');
+            }
+            // Overlay rows are positioned relative to the animated square, not the canvas viewport.
+            for(const zone of coverZones){
+                const rows=overlayGroups[zone],height=rowsHeight(rows);
+                if(rows.length)overlays.push({zone,rows,height,pad:inner});
+            }
+            return this.cachedLayout={cardW,cardH,artSize,ax:artX,ay:artY,cx,cy,placed,overlays,settings:l};
+        }
+        drawRow(row,t,f,overlay=false) {
+            const c=this.ctx,u=Math.min(this.canvas.width,this.canvas.height),l={...defaults,...this.config.layout};
+            const {x,y,width,height}=row;
+            c.save();
+            if(overlay){
+                c.shadowColor='rgba(0,0,0,.8)';c.shadowBlur=u*.007;c.shadowOffsetY=u*.001;
+            }
+            if(row.kind==='title'||row.kind==='artist'){
+                c.textAlign=row.align;c.textBaseline='top';
+                const title=row.kind==='title',textX=row.align==='left'?x:x+width/2;
+                c.fillStyle=title?'#f9f8fb':'rgba(239,235,246,.83)';
+                c.font=font(row.size,title?'600':'400');
+                row.lines.forEach((s,i)=>c.fillText(s,textX,y+i*row.size*1.12));
+            }else if(row.kind==='wave'){
+                const center=y+height/2;
+                c.strokeStyle='rgba(244,239,254,'+(l.waveformOpacity/100)+')';
+                c.lineWidth=row.lineWidth;c.lineCap='round';c.lineJoin='round';c.beginPath();
+                for(let i=0;i<32;i++){
+                    const vx=x+width*i/31,vy=center+((f[28+i]??.5)-.5)*row.amplitude;
+                    if(i===0)c.moveTo(vx,vy);else c.lineTo(vx,vy);
+                }
+                c.stroke();
+            }else if(row.kind==='progress'){
+                const barY=y+row.timeH,duration=Number(this.config.duration)||1;
+                const progress=clamp(t/duration,0,1);
+                rounded(c,x,barY,width,row.barH,row.barH/2);c.fillStyle='rgba(255,255,255,.28)';c.fill();
+                if(progress>0){
+                    rounded(c,x,barY,width*progress,row.barH,row.barH/2);
+                    c.fillStyle='#faf8ff';c.fill();
+                }
+                if(l.showTimestamps){
+                    c.font=font(row.timestampSize);c.textBaseline='bottom';c.fillStyle='rgba(246,242,252,.9)';
+                    c.textAlign='left';c.fillText(timestamp(t),x,barY-u*.009);
+                    c.textAlign='right';c.fillText(timestamp(duration),x+width,barY-u*.009);
+                }
+            }
+            c.restore();
+        }
+        drawCover(t,f,artX,artY,artW) {
+            const c=this.ctx,u=Math.min(this.canvas.width,this.canvas.height);
+            const kick=f[0]||0,bass=f[1]||0,mid=f[2]||0,high=f[3]||0;
+            const motion=this.effectStrength('coverMotion');
+            const refraction=this.effectStrength('coverRipple')*(.65*kick+.35*mid);
+            const light=this.effectStrength('coverLight')*(.65*kick+.35*bass);
+            const shimmer=this.effectStrength('shimmer')*(.28+.47*kick+.25*high);
+            const [r,g,b]=this.accent;
+            const drawImage=(ctx,x,y,size)=>{
+                if(!this.cover){
+                    ctx.fillStyle='#ffffff50';ctx.font=font(u*.11,'600');ctx.textAlign='center';ctx.textBaseline='middle';
+                    ctx.fillText('♫',x+size/2,y+size/2);
+                    return;
+                }
+                const zoom=1+motion*(.055+.045*(.5+.5*Math.sin(t*.43))+.015*kick);
+                const dx=motion*size*.015*Math.sin(t*.31),dy=motion*size*.014*Math.cos(t*.27);
+                coverDraw(ctx,this.cover,x+(size-size*zoom)/2+dx,y+(size-size*zoom)/2+dy,size*zoom,size*zoom,true);
+            };
+            drawImage(c,artX,artY,artW);
+            // Refract narrow edge-biased strips of the rendered artwork; the source image is unchanged.
+            if(this.cover&&refraction>.001){
+                const n=Math.max(1,Math.ceil(this.getLayout().artSize));
+                if(!this.artBuffer)this.artBuffer=document.createElement('canvas');
+                if(this.artBuffer.width!==n||this.artBuffer.height!==n){this.artBuffer.width=n;this.artBuffer.height=n;}
+                const temp=this.artBuffer.getContext('2d');
+                temp.fillStyle='#15141b';temp.fillRect(0,0,n,n);drawImage(temp,0,0,n);
+                const strip=Math.max(2,Math.round(n/58));
+                for(let sy=0;sy<n;sy+=strip){
+                    const h=Math.min(strip,n-sy),rel=(sy+h/2)/n;
+                    const edge=Math.pow(Math.abs(rel*2-1),2.1);
+                    const offset=Math.sin(rel*18+t*5)*edge*refraction*artW*.024;
+                    c.drawImage(this.artBuffer,0,sy,n,h,artX+offset,artY+sy/n*artW,artW,h/n*artW+.12);
+                }
+            }
+            if(light>.001){
+                c.save();c.globalCompositeOperation='screen';
+                const gx=artX+artW*(.69+.14*Math.sin(t*.47)),gy=artY+artW*.32;
+                const g1=c.createRadialGradient(gx,gy,0,gx,gy,artW*.7);
+                g1.addColorStop(0,'rgba('+r+','+g+','+b+','+(light*.33)+')');g1.addColorStop(1,'rgba('+r+','+g+','+b+',0)');
+                c.fillStyle=g1;c.fillRect(artX,artY,artW,artW);c.restore();
+            }
+            if(shimmer>.001){
+                c.save();c.globalCompositeOperation='screen';
+                c.translate(artX+artW/2,artY+artW/2);
+                c.rotate(-.43);
+                const sweep=((t*.19)%1.65-0.825)*artW*1.85,width=artW*.23;
+                const shine=c.createLinearGradient(sweep-width,0,sweep+width,0);
+                shine.addColorStop(0,'rgba(255,255,255,0)');
+                shine.addColorStop(.45,'rgba(255,249,239,'+(shimmer*.12)+')');
+                shine.addColorStop(.58,'rgba(255,255,255,'+(shimmer*.2)+')');
+                shine.addColorStop(1,'rgba(255,255,255,0)');
+                c.fillStyle=shine;c.fillRect(-artW*1.6,-artW*1.5,artW*3.2,artW*3);c.restore();
+            }
+        }
         draw(t) {
             const c=this.ctx,W=this.canvas.width,H=this.canvas.height,unit=Math.min(W,H);
-            const config=this.config,e=config.effects||{},strength=clamp(Number(config.intensity)||0,0,100)/100;
-            const f=this.features(t),kick=f[0]||0,bass=f[1]||0,mid=f[2]||0,high=f[3]||0;
-            const pulse=e.pulse?strength*(.75*kick+.25*bass):0;
-            const glow=e.glow?strength*(.55*kick+.35*bass+.1*mid):0;
-            const ripple=e.ripple?strength*(.7*kick+.3*mid):0;
-            const portrait=H>W*1.25, landscape=W>H*1.25;
+            const f=this.features(t),kick=f[0]||0,bass=f[1]||0,mid=f[2]||0;
+            const pulse=this.effectStrength('pulse')*(.75*kick+.25*bass);
+            const glow=this.effectStrength('glow')*(.55*kick+.35*bass+.1*mid);
+            const ripple=this.effectStrength('ripple')*(.7*kick+.3*mid);
+            const portrait=H>W*1.25;
             const cx=portrait?W*.465:W*.5, cy=portrait?H*.44:H*.5;
             const driftX=Math.sin(t*.14)*unit*.016,driftY=Math.cos(t*.11)*unit*.012;
             c.fillStyle='#0c0b10';c.fillRect(0,0,W,H);
@@ -115,27 +329,15 @@
                 aura.addColorStop(1,'rgba('+r+','+g+','+b+',0)');
                 c.fillStyle=aura;c.fillRect(0,0,W,H);
             }
-            let cardW,cardH,artSize,ax,ay,tx,ty,textW,progressY;
-            const spectrumSpace=e.waveform?unit*.065:0;
-            if (landscape) {
-                cardW=W*.78;cardH=H*.65;artSize=H*.46;
-                ax=cx-cardW/2+H*.095;ay=cy-artSize/2;
-                tx=ax+artSize+H*.065;textW=cx+cardW/2-tx-H*.075;
-                ty=cy-H*.145;progressY=cy+H*.17;
-            } else {
-                cardW=portrait?W*.78:W*.65;
-                artSize=cardW*.79;cardH=artSize+unit*.34+spectrumSpace;
-                ax=cx-artSize/2;ay=cy-cardH/2+unit*.055;
-                tx=cx-cardW/2+unit*.055;textW=cardW-unit*.11;
-                ty=ay+artSize+unit*.055;progressY=cy+cardH/2-unit*.045;
-            }
+            const layout=this.getLayout();
+            const {cardW,cardH,artSize,ax,ay}=layout;
             const x=cx-cardW/2,y=cy-cardH/2,rad=unit*.035;
             c.save();
             c.shadowColor='rgba(0,0,0,.4)';c.shadowBlur=unit*.04;c.shadowOffsetY=unit*.018;
             rounded(c,x,y,cardW,cardH,rad);c.fillStyle='rgba(25,23,32,.76)';c.fill();
             c.restore();
             c.save();rounded(c,x,y,cardW,cardH,rad);c.clip();
-            // Soft refracted light inside the glass (the cover itself is never distorted).
+            // Soft refracted light inside the glass (independent of the artwork effects).
             const displacement=ripple*unit*.045;
             c.globalAlpha=.48;
             c.drawImage(this.bg,-W*.09+Math.sin(t*1.7)*displacement,-H*.09+Math.cos(t*1.3)*displacement,W*1.18,H*1.18);
@@ -151,14 +353,13 @@
             }
             c.restore();
             rounded(c,x,y,cardW,cardH,rad);c.lineWidth=Math.max(1,unit*.0015);c.strokeStyle='rgba(255,255,255,.23)';c.stroke();
-            // Spectrum follows the artwork's square silhouette, not the text.
-            if (e.spectrum) {
-                const space=unit*.008,base=artSize*.013,step=artSize/24;
-                c.strokeStyle='rgba(245,242,255,.75)';c.lineWidth=unit*.0025;c.lineCap='round';
-                c.beginPath();
-                for(let i=0;i<24;i++) {
-                    const a=base+(f[4+i]||0)*strength*unit*.032;
-                    const pos=(i+.5)*step;
+            // The spectrum remains independently selectable around the square.
+            const spectrumStrength=this.effectStrength('spectrum');
+            if(spectrumStrength>0){
+                const space=unit*.008,base=artSize*.013*spectrumStrength,step=artSize/24;
+                c.strokeStyle='rgba(245,242,255,.75)';c.lineWidth=unit*.0025;c.lineCap='round';c.beginPath();
+                for(let i=0;i<24;i++){
+                    const a=base+(f[4+i]||0)*spectrumStrength*unit*.032,pos=(i+.5)*step;
                     c.moveTo(ax+pos,ay-space);c.lineTo(ax+pos,ay-space-a);
                     c.moveTo(ax+artSize+space,ay+pos);c.lineTo(ax+artSize+space+a,ay+pos);
                     c.moveTo(ax+pos,ay+artSize+space);c.lineTo(ax+pos,ay+artSize+space+a);
@@ -166,43 +367,30 @@
                 }
                 c.stroke();
             }
+            const scale=1+pulse*.045,artW=artSize*scale;
+            const artX=ax+(artSize-artW)/2,artY=ay+(artSize-artW)/2;
             c.save();
-            const scale=1+pulse*.045;
-            const artW=artSize*scale,artX=ax+(artSize-artW)/2,artY=ay+(artSize-artW)/2;
             c.shadowColor='rgba(0,0,0,.55)';c.shadowBlur=unit*.02;c.shadowOffsetY=unit*.01;
             rounded(c,artX,artY,artW,artW,unit*.023);c.fillStyle='#15141b';c.fill();
             c.shadowColor='transparent';c.clip();
-            if (this.cover) {
-                coverDraw(c,this.cover,artX,artY,artW,artW,true);
-            } else {
-                c.fillStyle='#ffffff50';c.font='600 '+Math.round(unit*.11)+'px Arial,sans-serif';c.textAlign='center';c.textBaseline='middle';
-                c.fillText('♫',artX+artW/2,artY+artW/2);
+            this.drawCover(t,f,artX,artY,artW);
+            for(const group of layout.overlays){
+                const width=artW-group.pad*2;
+                let top=group.zone==='coverTop'?artY+group.pad:
+                    group.zone==='coverBottom'?artY+artW-group.pad-group.height:artY+(artW-group.height)/2;
+                if(group.rows.some(row=>row.kind!=='gap'&&row.kind!=='wave')){
+                    const bg=c.createLinearGradient(0,top-unit*.025,0,top+group.height+unit*.025);
+                    bg.addColorStop(0,'rgba(0,0,0,0)');bg.addColorStop(.25,'rgba(0,0,0,.26)');
+                    bg.addColorStop(.75,'rgba(0,0,0,.26)');bg.addColorStop(1,'rgba(0,0,0,0)');
+                    c.fillStyle=bg;c.fillRect(artX,top-unit*.025,artW,group.height+unit*.05);
+                }
+                for(const row of group.rows){
+                    if(row.kind!=='gap')this.drawRow({...row,x:artX+group.pad,y:top,width,align:'center'},t,f,true);
+                    top+=row.height;
+                }
             }
             c.restore();
-            const titleSize=unit*(landscape?.052:.036),artistSize=unit*(landscape?.028:.024);
-            c.textAlign=landscape?'left':'center';c.textBaseline='top';
-            const textX=landscape?tx:tx+textW/2;
-            c.fillStyle='#f9f8fb';c.font='600 '+Math.round(titleSize)+'px Arial,sans-serif';
-            const lines=wrapText(c,config.title,textW,2);
-            lines.forEach((s,i)=>c.fillText(s,textX,ty+i*titleSize*1.12));
-            const artistY=ty+lines.length*titleSize*1.12+unit*.009;
-            c.fillStyle='rgba(239,235,246,.83)';c.font='400 '+Math.round(artistSize)+'px Arial,sans-serif';
-            c.fillText(wrapText(c,config.artist,textW,1)[0],textX,artistY);
-            if (e.waveform) {
-                const center=Math.min(progressY-unit*.03,artistY+artistSize+unit*.025);
-                c.strokeStyle='rgba(244,239,254,.78)';c.lineWidth=unit*.002;c.lineCap='round';c.lineJoin='round';c.beginPath();
-                for(let i=0;i<32;i++) {
-                    const vx=tx+textW*i/31,vy=center+((f[28+i]??.5)-.5)*unit*.055*strength;
-                    if(i===0)c.moveTo(vx,vy);else c.lineTo(vx,vy);
-                }
-                c.stroke();
-            }
-            const duration=Number(config.duration)||1,barH=Math.max(2,unit*.004);
-            const progress=clamp(t/duration,0,1);
-            rounded(c,tx,progressY,textW,barH,barH/2);c.fillStyle='rgba(255,255,255,.23)';c.fill();
-            if(progress>0){rounded(c,tx,progressY,textW*progress,barH,barH/2);c.fillStyle='#faf8ff';c.fill();}
-            c.font='400 '+Math.round(unit*.014)+'px Arial,sans-serif';c.fillStyle='rgba(246,242,252,.85)';c.textBaseline='bottom';c.textAlign='left';
-            c.fillText(timestamp(t),tx,progressY-unit*.009);c.textAlign='right';c.fillText(timestamp(duration),tx+textW,progressY-unit*.009);
+            for(const row of layout.placed)this.drawRow(row,t,f);
         }
     }
     window.MusicScene=MusicScene;

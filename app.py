@@ -20,7 +20,12 @@ app.config.update(MAX_CONTENT_LENGTH=300 * 1024 * 1024,
                   PROJECT_TTL=24 * 3600)
 LOCK = threading.RLock()
 JOBS = {}
-EFFECTS = ("pulse", "glow", "ripple", "waveform", "spectrum")
+EFFECTS = ("pulse", "glow", "ripple", "waveform", "spectrum",
+           "coverLight", "shimmer", "coverRipple", "coverMotion")
+COVER_POSITIONS = ("coverTop", "coverCenter", "coverBottom")
+TEXT_POSITIONS = ("original", "above", *COVER_POSITIONS)
+PROGRESS_POSITIONS = ("original", "belowCover", *COVER_POSITIONS)
+WAVEFORM_POSITIONS = ("underTitle", "center", "aboveProgress", *COVER_POSITIONS)
 MEDIA = {"audio.opus": "audio/ogg", "cover.png": "image/png", "analysis.json": "application/json"}
 
 
@@ -232,8 +237,51 @@ def validate_config(body, metadata):
     effects = body.get("effects", {})
     if not isinstance(effects, dict) or any(type(effects.get(k, False)) is not bool for k in EFFECTS):
         raise ValueError("Invalid effect settings.")
+    def number_setting(settings, key, default, low, high):
+        value = settings.get(key, default)
+        if isinstance(value, bool):
+            raise ValueError(f"Invalid {key}.")
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"Invalid {key}.") from None
+        if not math.isfinite(value) or not low <= value <= high:
+            raise ValueError(f"Invalid {key}.")
+        return value
+
+    raw_layout = body.get("layout", {})
+    overrides = body.get("effectIntensities", {})
+    if not isinstance(raw_layout, dict) or not isinstance(overrides, dict):
+        raise ValueError("Invalid layout or effect intensity settings.")
+    if any(key not in EFFECTS for key in overrides):
+        raise ValueError("Unknown effect intensity.")
+    effect_intensities = {key: number_setting(overrides, key, intensity, 0, 100)
+                          for key in overrides}
+    layout = {}
+    for key, default, choices in (
+        ("titlePosition", "original", TEXT_POSITIONS),
+        ("artistPosition", "original", TEXT_POSITIONS),
+        ("progressPosition", "original", PROGRESS_POSITIONS),
+        ("waveformPosition", "center", WAVEFORM_POSITIONS),
+    ):
+        value = raw_layout.get(key, default)
+        if value not in choices:
+            raise ValueError(f"Invalid {key}.")
+        layout[key] = value
+    show_timestamps = raw_layout.get("showTimestamps", True)
+    if type(show_timestamps) is not bool:
+        raise ValueError("Invalid timestamp visibility.")
+    layout["showTimestamps"] = show_timestamps
+    for key, default, low, high in (
+        ("timestampSize", 100, 10, 500),
+        ("waveformHeight", 100, 10, 300),
+        ("waveformThickness", 100, 10, 400),
+        ("waveformOpacity", 78, 0, 100),
+    ):
+        layout[key] = number_setting(raw_layout, key, default, low, high)
     return {"format": format_id, "fps": fps, "start": start, "end": end, "intensity": intensity,
             "effects": {k: effects.get(k, False) for k in EFFECTS},
+            "effectIntensities": effect_intensities, "layout": layout,
             "title": str(body.get("title", metadata["title"]))[:150],
             "artist": str(body.get("artist", metadata["artist"]))[:150]}
 

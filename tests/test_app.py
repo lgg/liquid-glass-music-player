@@ -60,6 +60,31 @@ class AnalysisTest(unittest.TestCase):
         self.assertGreater(result[:, 1].max(), 100)
         self.assertGreater(result[:, 0].max(), result[20:25, 0].max())
 
+    def test_layout_settings_and_effect_overrides(self):
+        meta={"duration":2,"title":"Title","artist":"Artist"}
+        config=validate_config({"format":"916","fps":60,"intensity":35,
+            "effects":{"coverLight":True,"coverRipple":True,"waveform":True},
+            "effectIntensities":{"coverLight":60,"pulse":20},
+            "layout":{"showTimestamps":False,"timestampSize":500,"titlePosition":"above",
+                      "artistPosition":"coverTop","progressPosition":"coverBottom",
+                      "waveformPosition":"coverCenter","waveformHeight":150,
+                      "waveformThickness":80,"waveformOpacity":45}},meta)
+        self.assertEqual(config["layout"]["timestampSize"],500)
+        self.assertFalse(config["layout"]["showTimestamps"])
+        self.assertEqual(config["layout"]["progressPosition"],"coverBottom")
+        self.assertEqual(config["effectIntensities"],{"coverLight":60,"pulse":20})
+        self.assertTrue(config["effects"]["coverRipple"])
+        low=validate_config({"format":"916","fps":30,"layout":{"timestampSize":10}},meta)
+        self.assertEqual(low["layout"]["timestampSize"],10)
+        default=validate_config({"format":"916","fps":30},meta)
+        self.assertEqual(default["layout"]["timestampSize"],100)
+        self.assertTrue(default["layout"]["showTimestamps"])
+        for bad in [{"layout":{"timestampSize":501}},{"layout":{"titlePosition":"bad"}},
+                    {"layout":{"showTimestamps":1}},{"effectIntensities":{"pulse":101}},
+                    {"layout":{"waveformOpacity":float("inf")}}]:
+            with self.assertRaises(ValueError):
+                validate_config({"format":"916","fps":30,**bad},meta)
+
     def test_invalid_export(self):
         for body in [None, {"format": []}, {"format":"916","fps":60,"start":float("nan")}]:
             with self.assertRaises(ValueError):
@@ -92,6 +117,10 @@ class IntegrationTest(unittest.TestCase):
         page = self.browser.new_page(viewport={"width": 1280, "height": 800})
         try:
             page.goto(self.url)
+            self.assertEqual(page.locator("body").evaluate("e => getComputedStyle(e).backgroundColor"),"rgb(0, 0, 0)")
+            self.assertEqual(page.locator("h1").inner_text(),"Immersive Music Player")
+            self.assertIn("Select Audio File",page.locator("#chooseFile").inner_text())
+            self.assertEqual(page.locator("input[name=mode]:checked").input_value(),"player")
             page.evaluate("""encoded => {
                 const bytes=Uint8Array.from(atob(encoded), c=>c.charCodeAt(0));
                 const dt=new DataTransfer();
@@ -121,11 +150,82 @@ class IntegrationTest(unittest.TestCase):
             page.locator("#artist").fill("Test artist")
             page.locator("#preset").select_option("club")
             self.assertTrue(page.locator("[data-effect=spectrum]").is_checked())
+            page.locator("#preset").select_option("luxury")
+            self.assertFalse(page.locator("[data-effect=spectrum]").is_checked())
+            for key in ("coverLight","shimmer","coverMotion"):
+                self.assertTrue(page.locator("[data-effect="+key+"]").is_checked())
+            page.locator("[data-effect=coverRipple]").check()
+            # Verify layout behavior and all six waveform anchors using the shared renderer.
+            layout=page.evaluate("""() => {
+                const scene=new window.MusicScene(document.createElement('canvas'),540,960);
+                const base={title:'Test',artist:'Artist',duration:1,intensity:35,effects:{waveform:true}};
+                scene.setConfig(base);
+                const normal=scene.getLayout(),time=normal.placed.find(r=>r.kind==='progress');
+                const artist=normal.placed.find(r=>r.kind==='artist');
+                scene.setConfig({...base,layout:{showTimestamps:false}});
+                const hidden=scene.getLayout(),hiddenTime=hidden.placed.find(r=>r.kind==='progress');
+                const anchors={};
+                for(const pos of ['underTitle','center','aboveProgress','coverTop','coverCenter','coverBottom']){
+                    scene.setConfig({...base,layout:{waveformPosition:pos}});
+                    const l=scene.getLayout();
+                    anchors[pos]=l.placed.some(r=>r.kind==='wave')?'outside':
+                        l.overlays.find(g=>g.rows.some(r=>r.kind==='wave'))?.zone;
+                }
+                scene.setConfig({...base,layout:{titlePosition:'above',artistPosition:'coverTop',progressPosition:'coverBottom'}});
+                const moved=scene.getLayout();
+                return {sameFont:time.timestampSize===artist.size,lessSpace:hidden.cardH<normal.cardH,
+                    noTimeSpace:hiddenTime.timeH===0,anchors,
+                    titleAbove:moved.placed.find(r=>r.kind==='title').y<moved.ay,
+                    artistInside:moved.overlays.find(g=>g.zone==='coverTop')?.rows.some(r=>r.kind==='artist'),
+                    progressInside:moved.overlays.find(g=>g.zone==='coverBottom')?.rows.some(r=>r.kind==='progress')};
+            }""")
+            self.assertTrue(layout["sameFont"])
+            self.assertTrue(layout["lessSpace"])
+            self.assertTrue(layout["noTimeSpace"])
+            self.assertEqual(layout["anchors"],{"underTitle":"outside","center":"outside","aboveProgress":"outside",
+                "coverTop":"coverTop","coverCenter":"coverCenter","coverBottom":"coverBottom"})
+            self.assertTrue(layout["titleAbove"] and layout["artistInside"] and layout["progressInside"])
+            page.locator("#titlePosition").select_option("coverTop")
+            page.locator("#artistPosition").select_option("coverTop")
+            page.locator("#progressPosition").select_option("coverBottom")
+            page.locator("#waveformPosition").select_option("coverCenter")
+            page.locator("#showTimestamps").uncheck()
+            self.assertTrue(page.locator("#timestampSettings").is_hidden())
+            page.locator("#showTimestamps").check()
+            self.assertTrue(page.locator("#timestampSettings").is_visible())
+            def set_range(selector,value):
+                page.locator(selector).evaluate("(e,v)=>{e.value=String(v);e.dispatchEvent(new Event('input',{bubbles:true}));}",value)
+            set_range("#timestampSize",135)
+            set_range("#waveformHeight",125)
+            set_range("#waveformThickness",150)
+            set_range("#waveformOpacity",60)
+            page.locator(".advanced-effects summary").click()
+            set_range("#strength-pulse",20)
+            set_range("#strength-shimmer",60)
+            self.assertEqual(page.locator("#value-pulse").inner_text(),"20%")
+            page.locator("[data-reset=pulse]").click()
+            self.assertEqual(page.locator("#value-pulse").inner_text(),"35%")
+            set_range("#strength-pulse",20)
+            page.set_viewport_size({"width":375,"height":812})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            page.set_viewport_size({"width":1280,"height":800})
             page.locator("#fps").select_option("30")
             page.locator("#clip").check()
             page.locator("#start").fill("0.1")
             page.locator("#end").fill("0.6")
-            page.locator("#exportBtn").click()
+            with page.expect_request(lambda r:r.url.endswith("/export") and r.method=="POST") as req:
+                page.locator("#exportBtn").click()
+            payload=req.value.post_data_json
+            self.assertEqual(payload["effectIntensities"],{"shimmer":60,"pulse":20})
+            self.assertEqual(payload["layout"]["titlePosition"],"coverTop")
+            self.assertEqual(payload["layout"]["artistPosition"],"coverTop")
+            self.assertEqual(payload["layout"]["progressPosition"],"coverBottom")
+            self.assertEqual(payload["layout"]["waveformPosition"],"coverCenter")
+            self.assertEqual(payload["layout"]["timestampSize"],135)
+            self.assertEqual(payload["layout"]["waveformHeight"],125)
+            self.assertEqual(payload["layout"]["waveformThickness"],150)
+            self.assertEqual(payload["layout"]["waveformOpacity"],60)
+            self.assertTrue(payload["effects"]["coverRipple"])
             page.locator("#download").wait_for(state="visible",timeout=240000)
             response=page.request.get(self.url+page.locator("#download").get_attribute("href"))
             self.assertTrue(response.ok)
