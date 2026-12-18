@@ -148,6 +148,26 @@ class IntegrationTest(unittest.TestCase):
             self.assertEqual(page.locator("#songTitle").inner_text(), "demo")
             self.assertEqual(page.locator("#preview").count(), 0)
             player_url = page.url
+            page.mouse.move(640,400)
+            page.wait_for_function("getComputedStyle(document.getElementById('playToggle')).opacity==='0'")
+            page.locator("#playToggle").hover()
+            page.wait_for_function("Number(getComputedStyle(document.getElementById('playToggle')).opacity)>.9")
+            page.keyboard.press("Tab")
+            self.assertTrue(page.evaluate("['A','BUTTON'].includes(document.activeElement.tagName)"))
+            touch=self.browser.new_context(viewport={"width":390,"height":844},has_touch=True,is_mobile=True)
+            try:
+                mobile=touch.new_page()
+                mobile.goto(player_url)
+                mobile.wait_for_function("document.getElementById('audioPlayer').readyState>=1")
+                mobile.evaluate("document.getElementById('audioPlayer').pause()")
+                mobile.wait_for_function("getComputedStyle(document.getElementById('playToggle')).opacity==='0'")
+                mobile.locator("#playToggle").tap()
+                mobile.wait_for_function("document.getElementById('playToggle').classList.contains('revealed')")
+                self.assertTrue(mobile.evaluate("document.getElementById('audioPlayer').paused"))
+                mobile.locator("#playToggle").tap()
+                mobile.wait_for_function("!document.getElementById('audioPlayer').paused")
+            finally:
+                touch.close()
 
             page.goto(self.url)
             page.get_by_role("radio", name="Create video").check()
@@ -156,6 +176,24 @@ class IntegrationTest(unittest.TestCase):
             page.wait_for_function("!document.getElementById('exportBtn').disabled")
             self.assertEqual(page.locator("#preset").input_value(), "liquid")
             self.assertEqual(page.locator("#preview").evaluate("c => [c.width,c.height]"), [540,960])
+            page.locator("#cleanPreview").click()
+            page.wait_for_function("!!document.fullscreenElement")
+            self.assertFalse(page.locator(".preview-controls").is_visible())
+            page.locator("#preview").click()
+            self.assertTrue(page.locator(".preview-controls").is_visible())
+            page.locator("#exitPreview").click()
+            page.wait_for_function("!document.fullscreenElement")
+            page.locator("#preset").select_option("midnight")
+            self.assertEqual(page.locator("#design-backgroundSource").input_value(),"black")
+            page.locator("#preset").select_option("velvet")
+            self.assertEqual(page.locator("#design-backgroundSource").input_value(),"cover")
+            first=page.evaluate("Object.fromEntries(Array.from(document.querySelectorAll('[data-design]')).map(e=>[e.id,e.type==='checkbox'?e.checked:e.value]))")
+            page.locator("#preset").select_option("glass")
+            page.locator("#preset").select_option("velvet")
+            self.assertEqual(page.evaluate("Object.fromEntries(Array.from(document.querySelectorAll('[data-design]')).map(e=>[e.id,e.type==='checkbox'?e.checked:e.value]))"),first)
+            page.locator("#preset").select_option("liquid")
+            self.assertEqual(page.locator("#design-glassMode").input_value(),"classic")
+
             page.locator("#format").select_option("169")
             self.assertEqual(page.locator("#preview").evaluate("c => [c.width,c.height]"), [960,540])
             page.locator("#format").select_option("11")
@@ -226,6 +264,7 @@ class IntegrationTest(unittest.TestCase):
             # Exercise new settings, actual optical pixel displacement, and portable styles.
             optical=page.evaluate("""() => {
                 const scene=new window.MusicScene(document.createElement('canvas'),200,300);
+                scene.setConfig({design:{opticsBackend:'cpu'}});
                 const c=scene.ctx;
                 for(let x=0;x<200;x++){c.fillStyle='rgb('+x+',0,0)';c.fillRect(x,0,1,300);}
                 const a=scene.opticalBackdrop(20,40,160,220,15,0,0);

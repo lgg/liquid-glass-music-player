@@ -478,11 +478,12 @@ input[type="file"] { display: none; }
 @media(max-width:700px){#player-ui-glass.minimal-mode{flex-direction:column;min-width:0;width:90vw;max-width:90vw;min-height:0;height:auto;padding:2rem;gap:1rem}#player-ui-glass.minimal-mode #visual-container{width:clamp(150px,55vw,300px);height:clamp(150px,55vw,300px)}#player-ui-glass.minimal-mode #info-wrapper{align-items:center;text-align:center}#player-ui-glass.minimal-mode #audio-info{align-items:center}}
 @media(max-height:520px){#player-ui-glass{padding:1rem;gap:.45rem}#visual-container{width:min(34vh,200px);height:min(34vh,200px);margin:0}.info-title{font-size:1.2rem}#audio-info{margin-bottom:0}}
 
-/* Transparent but reachable hit targets; touch affordance remains visible. */
+/* Transparent but reachable hit targets, with explicit touch reveal. */
 .player-back,.player-toggle{width:64px;height:64px;display:grid;place-items:center;padding:0;border:0;background:none;backdrop-filter:none;opacity:0;transition:opacity .25s,filter .25s;color:#fff;text-shadow:0 2px 10px #000;filter:drop-shadow(0 1px 5px #000)}
-.player-back:hover,.player-toggle:hover,.player-back:focus-visible,.player-toggle:focus-visible{opacity:1}
+@media(hover:hover){.player-back:hover,.player-toggle:hover{opacity:1}}
+.player-back.revealed,.player-toggle.revealed,.player-back:focus-visible,.player-toggle:focus-visible{opacity:1}
 .player-back:focus-visible,.player-toggle:focus-visible{outline:2px solid #fff;outline-offset:3px}
 .player-toggle .pause-icon,.player-toggle.playing .play-icon{opacity:0}.player-toggle.playing .pause-icon{opacity:1}
 .player-toggle svg path{transition:opacity .18s ease}
-@media (hover:none){.player-back,.player-toggle{opacity:.68}}
+@media (hover:none){.player-back:not(.revealed):not(:focus-visible),.player-toggle:not(.revealed):not(:focus-visible){opacity:0}}
 @media(prefers-reduced-motion:reduce){.player-back,.player-toggle,.player-toggle svg path{transition:none}}

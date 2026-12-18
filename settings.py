@@ -1,4 +1,7 @@
 """Shared settings schema, system font inventory, and portable stylesheet defaults."""
+import base64
+import hashlib
+import io
 import math
 import os
 import re
@@ -161,6 +164,7 @@ GROUPS["Export"].update({
     "customWidth": slider("Custom width", 1080, 128, 4096, 2, "px"),
     "customHeight": slider("Custom height", 1920, 128, 4096, 2, "px"),
     "transport": enum("Frame transport", "jpeg", [("jpeg","Fast JPEG"), ("png","Lossless PNG")]),
+    "opticsBackend": enum("Optical sampling", "auto", [("auto","Auto — measured CPU / GPU"), ("cpu","Canvas CPU"), ("gpu","WebGL2 — CPU fallback")]),
 })
 for key, label in NEW_EFFECTS.items():
     GROUPS[label] = {
@@ -177,7 +181,7 @@ ALL_REACTIVE = ("pulse", "glow", "ripple", "waveform", "spectrum", "coverLight",
 for key in ALL_REACTIVE:
     group = GROUPS.setdefault(NEW_EFFECTS.get(key, "Response · "+key), {})
     group.update({
-        key+"Source": enum("Audio source", "full" if key in NEW_EFFECTS else "legacy", SOURCES),
+        key+"Source": enum("Audio source", "bass" if key=="bgRings" else "full" if key in NEW_EFFECTS else "legacy", SOURCES),
         key+"Sensitivity": slider("Sensitivity", 100, 0, 200),
         key+"Attack": slider("Attack", 0, 0, 1000, 10, "ms"),
         key+"Release": slider("Release", 100, 0, 2000, 10, "ms"),
@@ -196,7 +200,7 @@ BACKGROUND_EFFECTS = ("bgPulse", "bgLight", "bgRipple", "bgMotion", "bgShimmer",
 
 
 @lru_cache(maxsize=1)
-def system_fonts():
+def font_inventory():
     roots = []
     home = Path.home()
     if sys.platform == "win32":
@@ -207,7 +211,13 @@ def system_fonts():
     else:
         roots = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".fonts",
                  home / ".local/share/fonts", Path(os.environ.get("XDG_DATA_HOME", str(home / ".local/share"))) / "fonts"]
-    families = {"Arial", "sans-serif", "serif", "monospace"}
+    faces = {}
+    def add(font, path, index):
+        name = font["name"].getBestFamilyName()
+        os2 = font.get("OS/2")
+        if not name or os2 is None or os2.fsType & (2 | 4 | 256 | 512):
+            return  # Do not redistribute restricted/preview-only or bitmap-only faces.
+        faces.setdefault(name, []).append((str(path), index, os2.usWeightClass, bool(os2.fsSelection & 1)))
     seen = set()
     for folder in roots:
         if not folder.is_dir():
@@ -220,21 +230,62 @@ def system_fonts():
                 if path.suffix.lower() in (".ttc", ".otc"):
                     collection = TTCollection(path, lazy=True)
                     try:
-                        for font in collection.fonts:
-                            name = font["name"].getBestFamilyName()
-                            if name:
-                                families.add(name)
+                        for index, font in enumerate(collection.fonts):
+                            add(font, path, index)
                     finally:
                         collection.close()
                 else:
                     with TTFont(path, lazy=True) as font:
-                        name = font["name"].getBestFamilyName()
-                        if name:
-                            families.add(name)
+                        add(font, path, -1)
             except Exception:
                 # A damaged or inaccessible installed font must not break the studio.
                 continue
-    return sorted(families, key=str.casefold)
+    return faces
+
+
+def system_fonts():
+    return sorted(set(font_inventory()) | {"Arial", "sans-serif", "serif", "monospace"}, key=str.casefold)
+
+
+@lru_cache(maxsize=12)
+def font_bytes(path, index):
+    with TTFont(path, fontNumber=index, lazy=False) as font:
+        stream = io.BytesIO()
+        font.save(stream)
+    data = stream.getvalue()
+    if len(data) > 24 * 1024**2:
+        raise ValueError("Font exceeds the 24 MiB embedding limit.")
+    return "LG-" + hashlib.sha256(data).hexdigest()[:20], base64.b64encode(data).decode("ascii")
+
+
+def font_manifest(design):
+    faces = font_inventory()
+    manifest = {}
+    warnings = []
+    for key in ("title", "artist", "time", "mark"):
+        family = design.get(key+"Font", "Arial")
+        weight = int(design.get(key+"Weight", 400))
+        italic = bool(design.get(key+"Italic", False))
+        order = [family] + (["Consolas", "DejaVu Sans Mono"] if family == "monospace" else
+                              ["Times New Roman", "DejaVu Serif"] if family == "serif" else [])
+        order += ["Arial", "Liberation Sans", "DejaVu Sans", *sorted(faces)]
+        for candidate in dict.fromkeys(order):
+            options = sorted(faces.get(candidate, []), key=lambda f:(f[3]!=italic, abs(f[2]-weight), f[0], f[1]))
+            for path, index, _, _ in options:
+                try:
+                    alias, data = font_bytes(path,index)
+                    manifest[key] = {"alias":alias,"data":data,"family":family,"weight":str(weight),"italic":italic}
+                    if candidate != family and family not in ("sans-serif","serif","monospace"):
+                        warnings.append(f"Font '{family}' cannot be embedded. Using {candidate}.")
+                    break
+                except Exception:
+                    continue
+            if key in manifest:
+                break
+        if key not in manifest:
+            warnings.append(f"No embeddable font available for {family}; browser fallback may differ.")
+    return {"faces":manifest,"warnings":warnings}
+
 
 
 def normalize_design(raw):
