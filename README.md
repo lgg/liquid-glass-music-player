@@ -115,7 +115,7 @@ directory according to your privacy needs. Unreferenced content-addressed media 
 
 Undo/redo stores bounded configuration snapshots and immutable media references, coalesces
 slider drags, and supports Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z outside native text editing.
-Each group has a scoped reset, including track, style, layout, waveform and video. Resetting Track restores source metadata/artwork after confirmation; other groups retain unrelated media. New preset switching resets its managed visual controls to prevent style bleed. Save a new preset or confirm an update.
+Each group has a scoped reset, including track, style, layout, waveform and video. Resetting Track restores source metadata/artwork after confirmation; other groups retain unrelated media. New preset switching resets its managed visual controls to prevent style bleed. The temporary baseline is preserved through undo/redo and autosaved drafts, so switching back to a legacy built-in restores the prior controls. Drafts created before baseline persistence fall back to defaults for unrecoverable overridden controls. Original-pixel background sizing follows the selected output resolution in preview and export, including when the preview canvas dimensions stay unchanged. Save a new preset or confirm an update.
 Clean preview uses browser fullscreen with overlays hidden until the canvas is tapped/clicked (Escape or Exit; Space for play/pause). A/B disables effects only in preview without mutating the style. Main player controls are invisible by default, reveal on pointer/focus, or first touch; second touch activates.
 
 Custom export dimensions must be even, 128–4096 per side, and at most 8,847,360 pixels

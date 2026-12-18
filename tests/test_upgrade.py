@@ -1,4 +1,5 @@
 """Acceptance coverage for the fork-specific Studio upgrade; synthetic media only."""
+import base64
 import io
 import os
 import tempfile
@@ -16,7 +17,7 @@ from app import app, validate_config, validate_portable, cleanup_assets, write_j
 from settings import NEW_EFFECTS, font_manifest, normalize_design
 from render import dimensions
 import test_app
-from test_app import audio_bytes
+from test_app import audio_bytes, png_bytes
 
 META={"duration":10,"title":"Test","artist":"Artist"}
 
@@ -121,6 +122,143 @@ class UpgradeBrowserTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         test_app.IntegrationTest.tearDownClass.__func__(cls)
+
+    def open_studio(self, page):
+        upload=page.request.post(self.url+"/upload",multipart={"mode":"studio","file":{
+            "name":"song.wav","mimeType":"audio/wav","buffer":audio_bytes(2)}})
+        self.assertTrue(upload.ok,upload.text())
+        project=upload.json()["project_id"]
+        page.goto(self.url+"/studio/"+project)
+        page.wait_for_function("!document.getElementById('exportBtn').disabled",timeout=60000)
+        return self.url+"/api/projects/"+project
+
+    def change_design(self, page, values):
+        page.evaluate("""values=>{
+            for(const [key,value] of Object.entries(values)){
+                const input=document.getElementById('design-'+key);
+                if(input.type==='checkbox')input.checked=value;else input.value=String(value);
+                input.dispatchEvent(new Event('input',{bubbles:true}));
+            }
+        }""",values)
+
+    def test_preset_baseline_survives_history_and_reload(self):
+        page=self.browser.new_page(viewport={"width":1280,"height":800})
+        try:
+            api=self.open_studio(page)
+            baseline={"glassMode":"classic","edgeHighlight":17,"fresnel":21,
+                      "backgroundSource":"gradient","bgRingsSource":"high","bgRibbonsColor":"#123456"}
+            self.change_design(page,baseline)
+            page.locator("#title").fill("Independent track title")
+            def select(name):
+                page.locator("#preset").select_option(name)
+            def wait_draft(name,source):
+                deadline=time.monotonic()+15
+                while time.monotonic()<deadline:
+                    response=page.request.get(api+"/draft")
+                    self.assertTrue(response.ok,response.text())
+                    saved=response.json()
+                    if saved and saved.get("preset")==name:
+                        base=saved.get("presetBase")
+                        if (source is None and base is None) or (base and base.get("backgroundSource")==source):
+                            if base:
+                                for key,value in baseline.items():
+                                    self.assertEqual(base[key],source if key=="backgroundSource" else value,key)
+                            return
+                    page.wait_for_timeout(200)
+                self.fail("Draft did not persist expected preset/baseline: "+str(saved))
+            def check_baseline(expected):
+                for key,value in expected.items():
+                    self.assertEqual(page.locator("#design-"+key).input_value(),str(value),key)
+                self.assertEqual(page.locator("#title").input_value(),"Independent track title")
+            def check_effects(expected):
+                checked=page.evaluate("()=>Array.from(document.querySelectorAll('[data-effect]:checked'),e=>e.dataset.effect)")
+                self.assertEqual(set(checked),set(expected))
+            select("liquid")
+            wait_draft("liquid",None)
+            select("midnight")
+            wait_draft("midnight","gradient")
+            self.assertEqual(page.locator("#design-backgroundSource").input_value(),"black")
+            self.assertEqual(page.locator("#design-glassMode").input_value(),"refract")
+            select("glass")
+            wait_draft("glass","gradient")
+            self.assertEqual(page.locator("#design-bgRingsSource").input_value(),"beat")
+            page.locator("#undo").click()
+            page.wait_for_function("document.getElementById('preset').value==='midnight' && !document.querySelector('.settings').inert")
+            self.assertEqual(page.locator("#design-backgroundSource").input_value(),"black")
+            page.locator("#redo").click()
+            page.wait_for_function("document.getElementById('preset').value==='glass' && !document.querySelector('.settings').inert")
+            select("liquid")
+            check_baseline(baseline)
+            check_effects(["pulse","glow","ripple"])
+            wait_draft("liquid",None)
+            select("midnight")
+            wait_draft("midnight","gradient")
+            page.reload()
+            page.wait_for_function("!document.getElementById('exportBtn').disabled",timeout=60000)
+            self.assertEqual(page.locator("#preset").input_value(),"midnight")
+            self.assertEqual(page.locator("#design-backgroundSource").input_value(),"black")
+            select("classic")
+            check_baseline(baseline)
+            check_effects([])
+            wait_draft("classic",None)
+            # Even a custom-labelled edit must retain the baseline and deliberate source change.
+            select("midnight")
+            self.change_design(page,{"backgroundSource":"solid"})
+            wait_draft("custom","solid")
+            page.reload()
+            page.wait_for_function("!document.getElementById('exportBtn').disabled",timeout=60000)
+            select("liquid")
+            check_baseline({**baseline,"backgroundSource":"solid"})
+            check_effects(["pulse","glow","ripple"])
+        finally:
+            page.close()
+
+    def test_original_background_resolution_preview_png_parity(self):
+        page=self.browser.new_page(viewport={"width":1280,"height":800})
+        try:
+            self.open_studio(page)
+            page.locator("#preset").select_option("classic")
+            page.locator("#backgroundInput").set_input_files({
+                "name":"background.png","mimeType":"image/png","buffer":png_bytes()})
+            page.wait_for_function("document.getElementById('design-backgroundSource').value==='image' && !document.getElementById('exportBtn').disabled",timeout=60000)
+            self.change_design(page,{"backgroundFit":"original","backgroundZoom":100,
+                "backgroundBlur":0,"backgroundBrightness":100,"backgroundSaturation":100,
+                "backgroundColor":"#000000","backgroundAlignY":"top","showCard":False,
+                "resolution":"1080"})
+            sample="""c=>{
+                const ctx=c.getContext('2d');
+                return [.05,.5].map(x=>Array.from(ctx.getImageData(Math.floor(c.width*x),Math.floor(c.height*.05),1,1).data));
+            }"""
+            def preview():
+                return page.locator("#preview").evaluate(sample)
+            initial=preview()
+            initial_size=page.locator("#preview").evaluate("c=>[c.width,c.height]")
+            self.change_design(page,{"resolution":"2160"})
+            self.assertEqual(page.locator("#resolution").inner_text(),"2160 × 3840")
+            self.assertEqual(page.locator("#preview").evaluate("c=>[c.width,c.height]"),initial_size)
+            high=preview()
+            # At 4K the normalized 1600px image has margins; in Full HD it fills the width.
+            self.assertGreater(initial[0][0],high[0][0]+20,(initial,high))
+            self.assertGreater(high[1][0],high[0][0]+20,high)
+            with page.expect_download(timeout=60000) as frame:
+                page.locator("#saveFrame").click()
+            raw=base64.b64encode(Path(frame.value.path()).read_bytes()).decode("ascii")
+            exported=page.evaluate("""async raw=>{
+                const image=new Image();image.src='data:image/png;base64,'+raw;await image.decode();
+                const c=document.createElement('canvas');c.width=image.width;c.height=image.height;
+                c.getContext('2d').drawImage(image,0,0);
+                return {size:[c.width,c.height],pixels:( """+sample+""" )(c)};
+            }""",raw)
+            self.assertEqual(exported["size"],[2160,3840])
+            self.assertLessEqual(max(abs(a-b) for p,q in zip(high,exported["pixels"]) for a,b in zip(p,q)),8,(high,exported))
+            self.change_design(page,{"resolution":"1080"})
+            self.assertEqual(preview(),initial)
+            # Same aspect ratio, different custom output width, again without changing preview pixels.
+            self.change_design(page,{"resolution":"custom","customWidth":2160,"customHeight":3840})
+            self.assertEqual(page.locator("#preview").evaluate("c=>[c.width,c.height]"),initial_size)
+            self.assertEqual(preview(),high)
+        finally:
+            page.close()
 
     def test_scene_effects_center_and_timing(self):
         page=self.browser.new_page()
