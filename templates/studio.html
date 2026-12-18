@@ -28,7 +28,7 @@
             <select id="preset">
                 <option value="classic">Classic</option><option value="liquid" selected>Liquid Pulse</option>
                 <option value="deep">Deep House</option><option value="club">Club</option>
-                <option value="spectrum">Spectrum</option><option value="custom">Custom</option>
+                <option value="spectrum">Spectrum</option><option value="luxury">Luxury House</option><option value="custom">Custom</option>
             </select>
             <div class="effect-list">
                 <label class="switch">Bass Pulse<input type="checkbox" data-effect="pulse" checked><span aria-hidden="true"></span></label>
@@ -37,8 +37,50 @@
                 <label class="switch">Waveform<input type="checkbox" data-effect="waveform"><span aria-hidden="true"></span></label>
                 <label class="switch">Spectrum Aura<input type="checkbox" data-effect="spectrum"><span aria-hidden="true"></span></label>
             </div>
+            <h3 class="section-label">Cover effects</h3>
+            <div class="effect-list">
+                <label class="switch">Cover Light Pulse<input type="checkbox" data-effect="coverLight"><span aria-hidden="true"></span></label>
+                <label class="switch">Glass Shimmer<input type="checkbox" data-effect="shimmer"><span aria-hidden="true"></span></label>
+                <label class="switch">Cover Ripple<input type="checkbox" data-effect="coverRipple"><span aria-hidden="true"></span></label>
+                <label class="switch">Cover Motion<input type="checkbox" data-effect="coverMotion"><span aria-hidden="true"></span></label>
+            </div>
             <div class="inline-label"><label for="intensity">Intensity</label><output id="intensityValue">35%</output></div>
             <input type="range" id="intensity" min="0" max="100" step="1" value="35">
+            <details class="advanced-effects">
+                <summary>Individual effect intensity</summary>
+                <p class="muted">Each adjusted effect overrides the global intensity. Reset restores the global value.</p>
+                {% for key, label in [('pulse', 'Bass Pulse'), ('glow', 'Ambient Glow'), ('ripple', 'Liquid Ripple'), ('waveform', 'Waveform'), ('spectrum', 'Spectrum Aura'), ('coverLight', 'Cover Light Pulse'), ('shimmer', 'Glass Shimmer'), ('coverRipple', 'Cover Ripple'), ('coverMotion', 'Cover Motion')] %}
+                <div class="effect-intensity-row" data-intensity-row="{{ key }}">
+                    <div class="inline-label"><label for="strength-{{ key }}">{{ label }}</label><output id="value-{{ key }}">35%</output><button type="button" class="reset-intensity" data-reset="{{ key }}" hidden>Reset</button></div>
+                    <input type="range" id="strength-{{ key }}" data-strength="{{ key }}" min="0" max="100" step="1" value="35">
+                </div>
+                {% endfor %}
+            </details>
+        </section>
+        <section>
+            <h2>Layout</h2>
+            <label for="titlePosition">Track title position</label>
+            <select id="titlePosition"><option value="original">Original position</option><option value="above">Above cover</option><option value="coverTop">Inside cover — top</option><option value="coverCenter">Inside cover — center</option><option value="coverBottom">Inside cover — bottom</option></select>
+            <label for="artistPosition">Artist position</label>
+            <select id="artistPosition"><option value="original">Original position</option><option value="above">Above cover</option><option value="coverTop">Inside cover — top</option><option value="coverCenter">Inside cover — center</option><option value="coverBottom">Inside cover — bottom</option></select>
+            <label for="progressPosition">Progress bar position</label>
+            <select id="progressPosition"><option value="original">Original position</option><option value="belowCover">Directly below cover</option><option value="coverTop">Inside cover — top</option><option value="coverCenter">Inside cover — center</option><option value="coverBottom">Inside cover — bottom</option></select>
+            <label class="switch layout-switch">Show timestamps<input type="checkbox" id="showTimestamps" checked><span aria-hidden="true"></span></label>
+            <div id="timestampSettings">
+                <div class="inline-label"><label for="timestampSize">Timestamp font size</label><output id="timestampSizeValue">100%</output></div>
+                <input type="range" id="timestampSize" min="10" max="500" step="1" value="100">
+            </div>
+        </section>
+        <section id="waveformSettings">
+            <h2>Waveform</h2>
+            <label for="waveformPosition">Position</label>
+            <select id="waveformPosition"><option value="underTitle">Under track info</option><option value="center" selected>Center of free space</option><option value="aboveProgress">Above progress bar</option><option value="coverTop">Inside cover — top</option><option value="coverCenter">Inside cover — center</option><option value="coverBottom">Inside cover — bottom</option></select>
+            <div class="inline-label"><label for="waveformHeight">Height</label><output id="waveformHeightValue">100%</output></div>
+            <input type="range" id="waveformHeight" min="10" max="300" step="1" value="100">
+            <div class="inline-label"><label for="waveformThickness">Line thickness</label><output id="waveformThicknessValue">100%</output></div>
+            <input type="range" id="waveformThickness" min="10" max="400" step="1" value="100">
+            <div class="inline-label"><label for="waveformOpacity">Opacity</label><output id="waveformOpacityValue">78%</output></div>
+            <input type="range" id="waveformOpacity" min="0" max="100" step="1" value="78">
         </section>
         <section>
             <h2>Video</h2>

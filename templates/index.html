@@ -1,20 +1,32 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Liquid Glass Music</title><link rel="stylesheet" href="{{ url_for('static', filename='studio.css') }}"></head>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Liquid Glass Player</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='home.css') }}">
+    <link rel="icon" href="data:;base64,iVBORw0KGgo=">
+</head>
 <body class="home">
-<main class="home-card glass" aria-labelledby="heading">
-    <div class="brand-mark" aria-hidden="true">♫</div>
-    <h1 id="heading">Liquid Glass Music</h1>
-    <p class="muted">Play a track or turn it into a music video.</p>
-    <fieldset class="mode-picker">
-        <legend class="sr-only">Choose mode</legend>
-        <label><input type="radio" name="mode" value="player" checked><span><strong>Player</strong><small>Original listening experience</small></span></label>
-        <label><input type="radio" name="mode" value="studio"><span><strong>Create video</strong><small>Customize and export MP4</small></span></label>
-    </fieldset>
-    <input id="fileInput" type="file" accept="audio/*,video/*" hidden>
-    <button class="primary upload" id="chooseFile" type="button">Choose audio or drop anywhere</button>
-    <p class="muted foot">Audio and video files · Up to 300 MB / 20 min</p>
-    <p id="uploadStatus" role="status" aria-live="polite"></p>
-</main>
-<div class="drop-overlay" aria-hidden="true"><div>Drop your track</div></div>
-<script src="{{ url_for('static', filename='home.js') }}"></script>
-</body></html>
+    <div class="container">
+        <main class="file-select-container">
+            <h1>Immersive Music Player</h1>
+            <p>Enjoy your music with a beautiful liquid glass interface.</p>
+            <button type="button" id="chooseFile" class="custom-file-upload">
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M7 19a5 5 0 0 1-.64-9.96A7 7 0 0 1 19.9 11 4 4 0 0 1 19 19h-5v-6h3l-5-5-5 5h3v6H7Z"/></svg>
+                Select Audio File
+            </button>
+            <input type="file" id="fileInput" accept="audio/*,video/*">
+            <fieldset class="home-modes">
+                <legend class="sr-only">Choose mode</legend>
+                <label><input type="radio" name="mode" value="player" checked> Player</label>
+                <label><input type="radio" name="mode" value="studio"> Create Video</label>
+            </fieldset>
+            <p id="uploadStatus" role="status" aria-live="polite"></p>
+        </main>
+    </div>
+    <div class="drop-overlay" aria-hidden="true"><div>Drop your track</div></div>
+    <script src="{{ url_for('static', filename='home.js') }}"></script>
+</body>
+</html>
