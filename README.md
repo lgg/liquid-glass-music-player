@@ -61,3 +61,88 @@ Projects have random identifiers and separate directories under data/ (override 
 CI runs on a GitHub-hosted Windows runner and tests the restored black home page, browser drag-and-drop path, player, Studio layout controls and waveform anchors, timestamp visibility and size settings, independent effect intensities, synthetic audio analysis, cover replacement, selected-segment rendering with cover overlays/effects to H.264/AAC MP4, output probing, and project isolation. The synthetic test uses no external media.
 
 The upstream contributor branch patch-1 is intentionally isolated; fork-specific development belongs in main.
+
+
+## Studio upgrade (Issue #4)
+
+New optical background effects: Light Ribbons, Liquid Caustics, Pulse Rings, Velvet Flow,
+Particle Trails and Light Sweep. Enable them under Background; their individual expandable
+panels select color, blend, opacity, speed, scale, audio source, sensitivity, attack/release
+and response bounds. Their strengths are independently adjustable in Individual effect intensity.
+Velvet Soul, Intimate Groove, Deep Glass and Midnight Luxury are built-in starting points.
+All new effects, fades, marks and Auto Dynamics are opt-in. The original styles and defaults
+remain available. Normal, Screen, Add, Soft Light, Overlay and Lighten use Canvas composite
+operations, isolated from typography/artwork.
+
+Typography supports independently selected title/artist/timestamp families, weights, italic,
+underline and strikethrough, including combinations. Fonts missing from the system inventory
+fall back to Arial on portable import; the browser selects the nearest available face/weight.
+
+Content alignment in Liquid Glass can be Original, or independent horizontal/vertical
+canvas anchors. Centering uses the card bounds when visible and content bounds when hidden;
+manual offsets are relative to the selected anchor. Safe zones are guides only. The progress
+visibility controls remain unchanged. The Presentation panel adds original or segment-relative
+progress, black visual fades and independent export audio fades (durations clamped to clip
+length; overlapping fades multiply), plus optional image or text signatures.
+
+Audio Response uses the existing 60 Hz whole-track FFT and kick feature series. Automatic
+tempo is a conservative periodic-onset estimate with confidence, or unknown. Manual BPM
+and phase are relative to the original audio, not the clip. Beat division counts from the
+first measured onset (automatic) or manual phase. Configurable attack/release is evaluated
+from the complete feature series and cached, not applied as live-only frame smoothing.
+Auto Dynamics uses a smooth whole-track energy envelope; no fixed verse/drop classification
+is asserted for tracks with ambiguous structure. The base settings and toggles are unchanged.
+
+Video backgrounds accept MP4/WebM up to 250 MB and 20 minutes, with at most 8,847,360 input
+pixels. FFprobe verifies the container/video stream and FFmpeg normalizes to a silent,
+browser-decodable VP8 WebM with a maximum side of 1920 pixels. This is a deliberate
+compatibility/storage trade-off, not original-resolution video passthrough. Conversion is
+local and may take time. Video is anchored/cropped and filtered by the existing background
+controls; source time = absolute music time × speed + offset, wrapped or held at the end.
+The preview, PNG and offline MP4 renderer seek the same silent asset before drawing. The
+export maps only the original music stream into AAC. Optical mode samples the composited
+background (including moving video and optical effects) with a cached bounded displacement
+map. Thickness, magnification, chromatic fringe, edge highlight and reflectance are independent.
+Optics are a screen-space approximation, not physical ray tracing.
+
+Named presets and version-1 JSON retain all new style settings. A custom background PNG
+continues to embed in JSON. Video and logo use durable content-addressed asset references
+rather than large JSON blobs. They remain valid on the same installation after temporary
+project expiration; on another installation choose/relink the original media. Missing
+video falls back to cover and a missing image mark is disabled, with warnings. Import never
+replaces music or cover. Newly selected images/video are deduplicated in `data/assets`,
+with a 2 GiB local asset budget. Keep this folder together with presets when backing up.
+Saved drafts pin projects beyond the 24-hour temporary-project TTL and can be reopened
+from the originating browser's home page. Up to ten drafts are supported; discard releases
+a project's pin (normal TTL cleanup applies). The local-first server is not a multi-user
+authenticated service: restrict access to trusted clients and retain/delete the data
+directory according to your privacy needs. To clear old media, stop the server, back up
+the data directory, and remove only files no longer referenced by any draft or preset.
+Assets are not silently deleted while undo history might still reference them.
+
+Undo/redo stores bounded configuration snapshots and immutable media references, coalesces
+slider drags, and supports Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z outside native text editing.
+Each generated settings group has a reset; separately save a new preset or confirm an update.
+Clean preview uses browser fullscreen (Escape to exit, Space for play/pause); A/B disables
+effects only in preview without mutating the style. Main player controls use invisible
+pointer hit areas, keyboard focus and low-opacity touch affordances.
+
+Custom export dimensions must be even, 128–4096 per side, and at most 8,847,360 pixels
+(about 34 MiB for one RGBA canvas, plus browser/optical/encoding buffers). Full HD/4K
+and 30/60 FPS remain available. **Lossless PNG transport** avoids intermediate JPEG
+compression but final H.264 remains lossy. Use Fast JPEG for throughput. Each export writes
+`render-profile.json` in its project with audio analysis, frame drawing, video decode,
+background, optical sampling, transport and encoder finalization timings (drawing includes
+background/optics; transport includes pipe backpressure). Frame transport is bounded to one
+frame; the optical scratch canvas is capped at 1000 pixels on its longest side and reuses
+its image buffer. Video is streamed in 64 KiB chunks over an ephemeral loopback endpoint,
+not embedded as a giant data URL or a frame archive.
+
+CI includes synthetic media, browser scene determinism, schema/style round trips, draft
+recovery, undo/redo, MP4 music-only audio and cancellation. The short Full HD/4K 30/60 FPS
+heavy-video frame benchmark logs actual timings and canvas byte budgets, plus WebGL2
+availability, and compares JPEG/PNG transport size and time. The stable Canvas/CPU path is
+the default: a shader rewrite is not justified by a capability probe alone. NVENC is
+probed for real encoding, with CPU fallback; it does not accelerate Canvas scene drawing.
+Hardware-specific RTX 3060 performance, long 4K renders and subjective review of real
+Soul/House tracks remain manual acceptance, not claimed by synthetic CI.

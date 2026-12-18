@@ -60,3 +60,4 @@
         document.body.classList.remove('dropping');
     });
 })();
+try{const items=JSON.parse(localStorage.getItem('liquid-glass-drafts')||'[]').filter(p=>/^[a-f0-9]{32}$/.test(p.id));if(items.length){document.getElementById('savedDrafts').hidden=false;for(const item of items){const a=document.createElement('a');a.href='/studio/'+item.id;a.textContent=item.title;const p=document.createElement('p');p.append(a);document.getElementById('draftLinks').append(p);}}}catch(_){}

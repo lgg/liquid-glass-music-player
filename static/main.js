@@ -25,8 +25,8 @@
         document.getElementById('current-time').textContent = format(audio.currentTime);
         document.getElementById('duration').textContent = format(duration);
         document.getElementById('progress-bar-fill').style.width = (duration ? Math.min(100,audio.currentTime/duration*100):0) + '%';
-        button.textContent = audio.paused ? 'Play' : 'Pause';
-        button.setAttribute('aria-label', button.textContent + ' track');
+        button.classList.toggle('playing', !audio.paused);
+        button.setAttribute('aria-label', (audio.paused?'Play':'Pause') + ' track');
     }
     async function play() {
         try { await audio.play(); } catch (_) { update(); }

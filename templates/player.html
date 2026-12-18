@@ -3,7 +3,7 @@
 <body>
 <svg style="position:absolute;width:0;height:0"><filter id="liquid-distortion"><feTurbulence type="turbulence" baseFrequency="0.01 0.03" numOctaves="2" result="turbulence"/><feDisplacementMap in="SourceGraphic" in2="turbulence" scale="8" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
 <div id="background-blur"></div>
-<a class="player-back" href="/">← New track</a>
+<a class="player-back" href="/" aria-label="New track"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="M19 7 9 16l10 9M9 16h17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
 <div class="container">
   <div id="player-wrapper">
     <div id="player-ui-distorted-bg"></div>
@@ -19,7 +19,7 @@
     </div>
   </div>
 </div>
-<button id="playToggle" class="player-toggle" type="button">Play</button>
+<button id="playToggle" class="player-toggle" type="button" aria-label="Play track"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path class="play-icon" d="M9 5Q8 5 8 7v18q0 2 2 1l17-9q2-1 0-2Z" fill="currentColor"/><path class="pause-icon" d="M10 7v18M22 7v18" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg></button>
 <audio id="audioPlayer" preload="auto" src="{{ project.audio_url }}"></audio>
 <script id="project" type="application/json">{{ project|tojson }}</script>
 <script src="{{ url_for('static', filename='main.js') }}"></script>

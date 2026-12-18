@@ -44,6 +44,21 @@ for key, label, weight, text_color, opacity in (
     TEXT_GROUP[key + "Color"] = color(label + " color", text_color.lower())
     TEXT_GROUP[key + "Opacity"] = slider(label + " opacity", opacity, 0, 100)
     TEXT_GROUP[key + "Spacing"] = slider(label + " letter spacing", 0, -20, 50)
+NEW_EFFECTS = {
+    "bgRibbons": "Light Ribbons", "bgCaustics": "Liquid Caustics",
+    "bgRings": "Pulse Rings", "bgVelvet": "Velvet Flow",
+    "bgTrails": "Particle Trails", "bgSweep": "Light Sweep",
+}
+BLENDS = [("source-over", "Normal"), ("screen", "Screen"), ("lighter", "Add"),
+          ("soft-light", "Soft Light"), ("overlay", "Overlay"), ("lighten", "Lighten")]
+SOURCES = [("legacy", "Original response"), ("bass", "Bass"), ("mid", "Mids"),
+           ("high", "Highs"), ("full", "Full spectrum"), ("kick", "Kick / onset"),
+           ("beat", "Beat grid"), ("static", "Static / no audio")]
+for key in ("title", "artist", "time"):
+    TEXT_GROUP[key+"Italic"] = boolean(key.title()+" italic", False)
+    TEXT_GROUP[key+"Underline"] = boolean(key.title()+" underline", False)
+    TEXT_GROUP[key+"Strike"] = boolean(key.title()+" strikethrough", False)
+
 GROUPS = {
     "Cover": {
         "coverFit": enum("Image fit", "cover", FIT),
@@ -81,7 +96,7 @@ GROUPS = {
         "barRadius": slider("Corner roundness", 100, 0, 100),
     },
     "Background": {
-        "backgroundSource": enum("Background source", "cover", [("cover","Blurred cover"), ("black","Black"), ("solid","Solid color"), ("gradient","Gradient"), ("image","Custom image")]),
+        "backgroundSource": enum("Background source", "cover", [("cover","Blurred cover"), ("black","Black"), ("solid","Solid color"), ("gradient","Gradient"), ("image","Custom image"), ("video","Video")]),
         "backgroundColor": color("Primary color", "#14131c"),
         "backgroundColor2": color("Secondary color", "#101018"),
         "backgroundFit": enum("Background image fit", "cover", FIT),
@@ -92,13 +107,92 @@ GROUPS = {
         "backgroundOpacity": slider("Opacity", 100, 0, 100),
     },
     "Export": {
-        "resolution": enum("Resolution", "1080", [("1080","Full HD"), ("2160","4K")]),
+        "resolution": enum("Resolution", "1080", [("1080","Full HD"), ("2160","4K"), ("custom","Custom")]),
         "quality": enum("Video quality", "high", [("draft","Small file"), ("high","High"), ("maximum","Maximum")]),
         "encoder": enum("H.264 encoding", "cpu", [("cpu","CPU — libx264"), ("auto","Auto — NVIDIA if supported"), ("nvidia","NVIDIA NVENC (CPU fallback)")]),
     },
 }
+GROUPS["Liquid Glass"].update({
+    "alignX": enum("Content horizontal alignment", "original", [("original", "Original"), *H_ALIGN]),
+    "alignY": enum("Content vertical alignment", "original", [("original", "Original"), *V_ALIGN]),
+    "lensThickness": slider("Lens thickness", 100, 0, 200),
+    "edgeHighlight": slider("Optical edge highlight", 0, 0, 100),
+    "chromatic": slider("Chromatic aberration", 0, 0, 100),
+    "magnification": slider("Magnification", 100, 0, 200),
+    "fresnel": slider("Edge reflectance", 0, 0, 100),
+})
+GROUPS["Background"].update({
+    "backgroundAlignX": enum("Horizontal anchor", "center", H_ALIGN),
+    "backgroundAlignY": enum("Vertical anchor", "center", V_ALIGN),
+    "backgroundOffsetX": slider("Horizontal position", 0, -100, 100),
+    "backgroundOffsetY": slider("Vertical position", 0, -100, 100),
+    "videoLoop": boolean("Loop video", True),
+    "videoSpeed": slider("Video speed", 100, 10, 300),
+    "videoOffset": slider("Video source offset", 0, 0, 1200, .1, "s"),
+})
+GROUPS["Audio Response"] = {
+    "beatMode": enum("Tempo", "auto", [("auto","Automatic"), ("manual","Manual")]),
+    "bpm": slider("Manual BPM", 120, 40, 240, .1, ""),
+    "beatPhase": slider("Beat phase offset", 0, -10, 10, .01, "s"),
+    "dynamicsAmount": slider("Auto Dynamics amount", 0, 0, 100),
+    "dynamicsSmoothness": slider("Dynamics smoothness", 60, 0, 100),
+}
+GROUPS["Presentation"] = {
+    "visualFadeIn": slider("Visual fade in", 0, 0, 30, .1, "s"),
+    "visualFadeOut": slider("Visual fade out", 0, 0, 30, .1, "s"),
+    "audioFadeIn": slider("Audio fade in", 0, 0, 30, .1, "s"),
+    "audioFadeOut": slider("Audio fade out", 0, 0, 30, .1, "s"),
+    "progressReference": enum("Progress time", "track", [("track","Original track"), ("clip","Selected clip")]),
+    "markMode": enum("Signature / logo", "off", [("off","Off"), ("text","Text"), ("image","Image")]),
+    "markText": {"label":"Signature", "type":"text", "default":""},
+    "markFont": {"label":"Signature font", "type":"font", "default":"Arial"},
+    "markWeight": enum("Signature weight", "400", [(str(n),str(n)) for n in range(100,1000,100)]),
+    "markItalic": boolean("Signature italic", False),
+    "markUnderline": boolean("Signature underline", False),
+    "markStrike": boolean("Signature strikethrough", False),
+    "markSpacing": slider("Signature spacing", 0, -20, 50),
+    "markColor": color("Signature color", "#ffffff"),
+    "markSize": slider("Signature size", 5, 1, 50),
+    "markOpacity": slider("Signature opacity", 80, 0, 100),
+    "markX": slider("Signature horizontal anchor", 90, 0, 100),
+    "markY": slider("Signature vertical anchor", 90, 0, 100),
+}
+GROUPS["Export"].update({
+    "customWidth": slider("Custom width", 1080, 128, 4096, 2, "px"),
+    "customHeight": slider("Custom height", 1920, 128, 4096, 2, "px"),
+    "transport": enum("Frame transport", "jpeg", [("jpeg","Fast JPEG"), ("png","Lossless PNG")]),
+})
+for key, label in NEW_EFFECTS.items():
+    GROUPS[label] = {
+        key+"Opacity": slider("Opacity", 70, 0, 100),
+        key+"Palette": enum("Palette", "cover", [("cover","Cover palette"), ("custom","Custom")]),
+        key+"Color": color("Custom color", "#e7b6a0"),
+        key+"Speed": slider("Speed", 40, 0, 200),
+        key+"Scale": slider("Scale", 100, 20, 250),
+        key+"Blend": enum("Blend", "screen", BLENDS),
+    }
+ALL_REACTIVE = ("pulse", "glow", "ripple", "waveform", "spectrum", "coverLight", "shimmer",
+                "coverRipple", "coverMotion", "bgPulse", "bgLight", "bgRipple", "bgMotion",
+                "bgShimmer", "bgBokeh", "bgRays", *NEW_EFFECTS)
+for key in ALL_REACTIVE:
+    group = GROUPS.setdefault(NEW_EFFECTS.get(key, "Response · "+key), {})
+    group.update({
+        key+"Source": enum("Audio source", "full" if key in NEW_EFFECTS else "legacy", SOURCES),
+        key+"Sensitivity": slider("Sensitivity", 100, 0, 200),
+        key+"Attack": slider("Attack", 0, 0, 1000, 10, "ms"),
+        key+"Release": slider("Release", 100, 0, 2000, 10, "ms"),
+        key+"Minimum": slider("Minimum response", 0, 0, 100),
+        key+"Maximum": slider("Maximum response", 100, 0, 100),
+        key+"Division": enum("Beat division", "1", [(str(n), "Every "+str(n)+" beat(s)") for n in (1,2,4,8)]),
+    })
+
+for key in ("glow", "bgLight", "bgShimmer", "bgBokeh", "bgRays", "coverLight", "shimmer"):
+    group = GROUPS["Response · "+key]
+    group[key+"Blend"] = enum("Blend", "screen" if key in ("coverLight","shimmer") else "source-over", BLENDS)
+    group[key+"Opacity"] = slider("Opacity", 100, 0, 100)
+
 FIELDS = {key: value for group in GROUPS.values() for key, value in group.items()}
-BACKGROUND_EFFECTS = ("bgPulse", "bgLight", "bgRipple", "bgMotion", "bgShimmer", "bgBokeh", "bgRays")
+BACKGROUND_EFFECTS = ("bgPulse", "bgLight", "bgRipple", "bgMotion", "bgShimmer", "bgBokeh", "bgRays", *NEW_EFFECTS)
 
 
 @lru_cache(maxsize=1)
@@ -168,6 +262,9 @@ def normalize_design(raw):
         elif typ == "checkbox":
             if type(value) is not bool:
                 raise ValueError(f"Invalid {key}.")
+        elif typ == "text":
+            if not isinstance(value, str) or len(value) > 150:
+                raise ValueError(f"Invalid {key}.")
         elif typ == "font":
             if not isinstance(value, str) or len(value) > 160:
                 raise ValueError(f"Invalid {key}.")
@@ -175,4 +272,11 @@ def normalize_design(raw):
                 warnings.append(f"Font '{value}' is unavailable. Using Arial.")
                 value = "Arial"
         normalized[key] = value
+    if normalized["resolution"] == "custom":
+        w, h = normalized["customWidth"], normalized["customHeight"]
+        if w % 2 or h % 2 or w*h > 4096*2160:
+            raise ValueError("Custom dimensions must be even and at most 8,847,360 pixels.")
+    for key in ALL_REACTIVE:
+        if normalized[key+"Minimum"] > normalized[key+"Maximum"]:
+            raise ValueError(f"Invalid response range for {key}.")
     return normalized, warnings
