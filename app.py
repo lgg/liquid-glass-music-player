@@ -1,125 +1,323 @@
-import os
-import subprocess
-import uuid
+"""Local-first Liquid Glass player and offline video studio."""
 import json
+import math
+import os
 import shutil
-from flask import Flask, request, jsonify, render_template, url_for, send_from_directory
-from flask_socketio import SocketIO
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from flask import Flask, abort, jsonify, render_template, request, send_from_directory, url_for
+
+from analysis import MAX_SECONDS, analyze_file
+from render import FORMATS, Cancelled, render_video
 
 app = Flask(__name__)
-socketio = SocketIO(app)
+app.config.update(MAX_CONTENT_LENGTH=300 * 1024 * 1024,
+                  DATA_DIR=Path(os.environ.get("LIQUID_GLASS_DATA", Path(__file__).parent / "data")),
+                  PROJECT_TTL=24 * 3600)
+LOCK = threading.RLock()
+JOBS = {}
+EFFECTS = ("pulse", "glow", "ripple", "waveform", "spectrum")
+MEDIA = {"audio.opus": "audio/ogg", "cover.png": "image/png", "analysis.json": "application/json"}
 
-# --- Configuration ---
-UPLOAD_FOLDER = 'uploads'
-PROCESSED_FOLDER = os.path.join('static', 'processed')
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-os.makedirs(PROCESSED_FOLDER, exist_ok=True)
 
-# --- Helper Functions ---
-def get_metadata(file_path):
+def root():
+    folder = Path(app.config["DATA_DIR"]).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def project_path(project_id):
     try:
-        cmd = [
-            'ffprobe', '-v', 'quiet', '-print_format', 'json',
-            '-show_format', '-show_streams', file_path
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True, encoding='utf-8', errors='ignore')
-        data = json.loads(result.stdout)
-        
-        format_tags = data.get('format', {}).get('tags', {})
-        
-        # Prioritize stream tags over format tags for more specific info
-        audio_stream = next((s for s in data.get('streams', []) if s.get('codec_type') == 'audio'), {})
-        stream_tags = audio_stream.get('tags', {})
+        if uuid.UUID(hex=project_id).hex != project_id:
+            abort(404)
+    except ValueError:
+        abort(404)
+    path = root() / project_id
+    if not (path / "metadata.json").is_file():
+        abort(404)
+    os.utime(path, None)
+    return path
 
-        return {
-            'title': stream_tags.get('title', format_tags.get('title', 'Unknown Title')),
-            'artist': stream_tags.get('artist', format_tags.get('artist', 'Unknown Artist')),
-        }
-    except (subprocess.CalledProcessError, json.JSONDecodeError, FileNotFoundError) as e:
-        print(f"Error getting metadata: {e}")
-        return {'title': 'Unknown Title', 'artist': 'Unknown Artist'}
 
-# --- Routes ---
-@app.route('/')
-def index():
-    return render_template('index.html')
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
 
-@app.route('/upload', methods=['POST'])
-def upload_file():
-    if 'file' not in request.files:
-        return jsonify(error='No file part'), 400
-    file = request.files['file']
-    if file.filename == '':
-        return jsonify(error='No selected file'), 400
 
-    if file:
-        unique_id = uuid.uuid4().hex
-        original_path = os.path.join(UPLOAD_FOLDER, file.filename)
-        processed_filename = f'processed_{unique_id}.opus'
-        processed_path = os.path.join(PROCESSED_FOLDER, processed_filename)
-        artwork_filename = f'art_{unique_id}.jpg'
-        artwork_path = os.path.join(PROCESSED_FOLDER, artwork_filename)
-        
-        file.save(original_path)
-        
-        metadata = get_metadata(original_path)
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
-        # Extract artwork
-        art_cmd = [
-            'ffmpeg', '-y', '-i', original_path, '-an', '-vcodec', 'copy', 
-            artwork_path
-        ]
-        # Use DEVNULL to discard ffmpeg's console output to avoid decode errors on Windows
-        subprocess.run(art_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-        # Transcode audio to Opus (stereo for compatibility)
-        audio_cmd = [
-            'ffmpeg', '-y', '-i', original_path, '-c:a', 'libopus', 
-            '-b:a', '192k', '-ac', '2', '-vn', processed_path
-        ]
-        subprocess.run(audio_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        
-        os.remove(original_path)
+def ffmpeg(*args, timeout=180):
+    return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *map(str, args)],
+                          check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout)
 
-        artwork_url = url_for('static', filename=f'processed/{artwork_filename}') if os.path.exists(artwork_path) else None
 
-        return jsonify({
-            'audio_url': url_for('static', filename=f'processed/{processed_filename}'),
-            'artwork_url': artwork_url,
-            'metadata': metadata,
-            'processed_filename': processed_filename,
-            'artwork_filename': artwork_filename if os.path.exists(artwork_path) else None,
-        })
+def probe(path):
+    result = subprocess.run(["ffprobe", "-v", "error", "-show_format", "-show_streams",
+                             "-of", "json", str(path)], check=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    data = json.loads(result.stdout)
+    stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
+    if not stream:
+        raise ValueError("The selected file has no audio stream.")
+    fmt = data.get("format", {})
+    tags = {**{k.lower(): v for k, v in fmt.get("tags", {}).items()},
+            **{k.lower(): v for k, v in stream.get("tags", {}).items()}}
+    try:
+        duration = float(stream.get("duration") or fmt.get("duration", 0))
+    except (ValueError, TypeError):
+        duration = float(fmt.get("duration", 0))
+    if not math.isfinite(duration) or not 0 < duration <= MAX_SECONDS:
+        raise ValueError("Choose an audio file up to 20 minutes long.")
+    return {"title": str(tags.get("title", "Unknown Title"))[:150],
+            "artist": str(tags.get("artist", "Unknown Artist"))[:150],
+            "duration": duration,
+            "has_cover": False}
 
-@app.route('/delete_cache', methods=['POST'])
-def delete_cache():
-    data = request.get_json()
-    files_to_delete = data.get('files', [])
-    if not isinstance(files_to_delete, list):
-        return jsonify(error="Invalid data format, 'files' must be a list."), 400
 
-    for filename in files_to_delete:
-        if filename:
+def extract_cover(source, destination):
+    ffmpeg("-i", source, "-map", "0:v:0", "-frames:v", "1",
+           "-vf", "scale=1600:1600:force_original_aspect_ratio=decrease",
+           "-c:v", "png", "-threads", "1", "-update", "1", destination, timeout=60)
+    if not destination.is_file() or not destination.stat().st_size:
+        raise ValueError("Could not decode the cover image.")
+
+
+def cleanup_old_projects():
+    cutoff = time.time() - app.config["PROJECT_TTL"]
+    with LOCK:
+        for directory in root().iterdir():
+            if not directory.is_dir() or directory.is_symlink():
+                continue
             try:
-                path = os.path.join(PROCESSED_FOLDER, filename)
-                if os.path.exists(path):
-                    os.remove(path)
-            except Exception as e:
-                print(f"Error deleting {filename}: {e}")
-                
-    return jsonify(status='success')
+                if uuid.UUID(hex=directory.name).hex != directory.name:
+                    continue
+                job = JOBS.get(directory.name)
+                if job and job["state"] in ("queued", "rendering", "cancelling"):
+                    continue
+                if directory.stat().st_mtime < cutoff:
+                    shutil.rmtree(directory, ignore_errors=True)
+                    JOBS.pop(directory.name, None)
+            except (ValueError, OSError):
+                continue
 
-@app.route('/clear_processed_directory', methods=['POST'])
-def clear_processed_directory():
-    """Clears all files in the processed folder."""
+
+def project_info(project_id, path):
+    return {**read_json(path / "metadata.json"), "id": project_id,
+            "audio_url": url_for("media", project_id=project_id, name="audio.opus"),
+            "cover_url": (url_for("media", project_id=project_id, name="cover.png")
+                          if (path / "cover.png").exists() else None),
+            "analysis_url": (url_for("media", project_id=project_id, name="analysis.json")
+                             if (path / "analysis.json").exists() else None)}
+
+
+@app.errorhandler(413)
+def too_large(_):
+    return jsonify(error="File is too large (300 MB maximum)."), 413
+
+
+@app.get("/")
+def index():
+    return render_template("index.html")
+
+
+@app.post("/upload")
+def upload():
+    file = request.files.get("file")
+    mode = request.form.get("mode", "player")
+    if not file or not file.filename or mode not in ("player", "studio"):
+        return jsonify(error="Select an audio or video file and a mode."), 400
+    cleanup_old_projects()
+    project_id = uuid.uuid4().hex
+    path = root() / project_id
+    path.mkdir()
     try:
-        if os.path.exists(PROCESSED_FOLDER):
-            shutil.rmtree(PROCESSED_FOLDER)
-            os.makedirs(PROCESSED_FOLDER)
-        return jsonify(status="success", message="Processed directory cleared."), 200
-    except Exception as e:
-        print(f"Error clearing processed directory: {e}")
-        return jsonify(error=str(e)), 500
+        original = path / "original"
+        file.save(original)
+        metadata = probe(original)
+        if metadata["title"] == "Unknown Title":
+            metadata["title"] = Path(file.filename.replace("\\", "/")).stem[:150] or "Unknown Title"
+        try:
+            extract_cover(original, path / "cover.png")
+            metadata["has_cover"] = True
+        except (subprocess.SubprocessError, ValueError):
+            (path / "cover.png").unlink(missing_ok=True)
+        ffmpeg("-i", original, "-map", "0:a:0", "-vn", "-c:a", "libopus",
+               "-b:a", "192k", "-ac", "2", path / "audio.opus")
+        if mode == "studio":
+            analysis = analyze_file(original)
+            metadata["duration"] = analysis["duration"]
+            write_json(path / "analysis.json", analysis)
+        else:
+            # Player does not need the large original or audio analysis.
+            original.unlink()
+        metadata["mode"] = mode
+        write_json(path / "metadata.json", metadata)
+        return jsonify({"url": url_for(mode, project_id=project_id), "project_id": project_id})
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        shutil.rmtree(path, ignore_errors=True)
+        app.logger.warning("Upload failed: %s", exc)
+        msg = str(exc) if isinstance(exc, ValueError) else "Cannot process this file. Check its format and FFmpeg installation."
+        return jsonify(error=msg), 400
 
-if __name__ == '__main__':
-    socketio.run(app, debug=True)
+
+@app.get("/player/<project_id>")
+def player(project_id):
+    path = project_path(project_id)
+    return render_template("player.html", project=project_info(project_id, path))
+
+
+@app.get("/studio/<project_id>")
+def studio(project_id):
+    path = project_path(project_id)
+    if not (path / "analysis.json").exists():
+        abort(404)
+    return render_template("studio.html", project=project_info(project_id, path))
+
+
+@app.get("/media/<project_id>/<name>")
+def media(project_id, name):
+    if name not in MEDIA:
+        abort(404)
+    return send_from_directory(project_path(project_id), name, mimetype=MEDIA[name], max_age=0)
+
+
+@app.post("/api/projects/<project_id>/cover")
+def cover(project_id):
+    path = project_path(project_id)
+    file = request.files.get("cover")
+    if not file or not file.filename or not (path / "analysis.json").exists():
+        return jsonify(error="Choose a cover image."), 400
+    with LOCK:
+        job = JOBS.get(project_id)
+        if job and job["state"] in ("queued", "rendering", "cancelling"):
+            return jsonify(error="Wait until export finishes."), 409
+        source = path / "cover-input"
+        dest = path / "cover-new.png"
+        try:
+            file.save(source)
+            if source.stat().st_size > 25 * 1024 * 1024:
+                raise ValueError("Cover images must be under 25 MB.")
+            extract_cover(source, dest)
+            dest.replace(path / "cover.png")
+            return jsonify(cover_url=url_for("media", project_id=project_id, name="cover.png", v=time.time_ns()))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return jsonify(error="Cannot decode the image. Choose a valid image under 25 MB."), 400
+        finally:
+            source.unlink(missing_ok=True)
+            dest.unlink(missing_ok=True)
+
+
+def validate_config(body, metadata):
+    if not isinstance(body, dict):
+        raise ValueError("Invalid export settings.")
+    format_id, fps = body.get("format"), body.get("fps")
+    if not isinstance(format_id, str) or format_id not in FORMATS or type(fps) is not int or fps not in (30, 60):
+        raise ValueError("Invalid video format or frame rate.")
+    duration = metadata["duration"]
+    try:
+        start, end = float(body.get("start", 0)), float(body.get("end", duration))
+        intensity = float(body.get("intensity", 35))
+    except (TypeError, ValueError):
+        raise ValueError("Invalid time range or intensity.") from None
+    if not all(map(math.isfinite, (start, end, intensity))) or not (0 <= start < end <= duration + 0.02 and 0 <= intensity <= 100):
+        raise ValueError("Choose a valid time range and intensity.")
+    end = min(end, duration)
+    if end - start < 0.1:
+        raise ValueError("Select at least 0.1 seconds.")
+    effects = body.get("effects", {})
+    if not isinstance(effects, dict) or any(type(effects.get(k, False)) is not bool for k in EFFECTS):
+        raise ValueError("Invalid effect settings.")
+    return {"format": format_id, "fps": fps, "start": start, "end": end, "intensity": intensity,
+            "effects": {k: effects.get(k, False) for k in EFFECTS},
+            "title": str(body.get("title", metadata["title"]))[:150],
+            "artist": str(body.get("artist", metadata["artist"]))[:150]}
+
+
+def public_job(project_id):
+    job = JOBS.get(project_id)
+    if not job:
+        return {"state": "idle", "progress": 0}
+    result = {k: job[k] for k in ("state", "progress", "message")}
+    if job["state"] == "done":
+        result["download_url"] = url_for("download", project_id=project_id)
+    return result
+
+
+def worker(project_id, path, config, metadata, job):
+    def progress(value, message):
+        with LOCK:
+            if job["state"] != "cancelling":
+                job.update(state="rendering", progress=value, message=message)
+    try:
+        progress(0.01, "Preparing video")
+        render_video(path, config, read_json(path / "analysis.json"), metadata, progress, job["cancel"])
+        with LOCK:
+            job.update(state="done", progress=1, message="MP4 ready")
+    except Cancelled:
+        with LOCK:
+            job.update(state="cancelled", message="Export cancelled")
+    except Exception as exc:
+        app.logger.exception("Export failed")
+        with LOCK:
+            msg = "Export failed. Check FFmpeg and run python -m playwright install chromium; see server log."
+            if isinstance(exc, FileNotFoundError):
+                msg = "A render dependency is missing. Check FFmpeg and Chromium."
+            job.update(state="error", message=msg)
+    finally:
+        os.utime(path, None)
+
+
+@app.post("/api/projects/<project_id>/export")
+def start_export(project_id):
+    path = project_path(project_id)
+    if not (path / "analysis.json").exists():
+        abort(404)
+    metadata = read_json(path / "metadata.json")
+    try:
+        config = validate_config(request.get_json(silent=True), metadata)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    with LOCK:
+        if any(j["state"] in ("queued", "rendering", "cancelling") for j in JOBS.values()):
+            return jsonify(error="Another video is rendering. Wait or cancel it first."), 409
+        job = {"state": "queued", "progress": 0, "message": "Preparing export", "cancel": threading.Event()}
+        JOBS[project_id] = job
+        threading.Thread(target=worker, args=(project_id, path, config, metadata, job), daemon=True).start()
+        return jsonify(public_job(project_id)), 202
+
+
+@app.get("/api/projects/<project_id>/export")
+def export_status(project_id):
+    project_path(project_id)
+    with LOCK:
+        return jsonify(public_job(project_id))
+
+
+@app.post("/api/projects/<project_id>/cancel")
+def cancel_export(project_id):
+    project_path(project_id)
+    with LOCK:
+        job = JOBS.get(project_id)
+        if job and job["state"] in ("queued", "rendering"):
+            job["cancel"].set()
+            job.update(state="cancelling", message="Cancelling export")
+        return jsonify(public_job(project_id))
+
+
+@app.get("/api/projects/<project_id>/download")
+def download(project_id):
+    path = project_path(project_id)
+    with LOCK:
+        if JOBS.get(project_id, {}).get("state") != "done":
+            abort(404)
+        return send_from_directory(path, "render.mp4", as_attachment=True,
+                                   download_name="liquid-glass-video.mp4", mimetype="video/mp4")
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "5000")), threaded=True)

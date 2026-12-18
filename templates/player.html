@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Liquid Glass Player</title><link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"></head>
+<body>
+<svg style="position:absolute;width:0;height:0"><filter id="liquid-distortion"><feTurbulence type="turbulence" baseFrequency="0.01 0.03" numOctaves="2" result="turbulence"/><feDisplacementMap in="SourceGraphic" in2="turbulence" scale="8" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<div id="background-blur"></div>
+<a class="player-back" href="/">← New track</a>
+<div class="container">
+  <div id="player-wrapper">
+    <div id="player-ui-distorted-bg"></div>
+    <div id="player-ui-glass">
+      <div id="visual-container"><img id="albumArt" alt="Album art" hidden><span id="noArtwork" aria-hidden="true">♫</span></div>
+      <div id="info-wrapper">
+        <div id="audio-info"><div id="songTitle" class="info-title"></div><div id="artistName" class="info-artist"></div></div>
+        <div class="player-controls">
+          <div id="time-info"><span id="current-time">00:00</span><span id="duration">00:00</span></div>
+          <div class="progress-bar-container simple"><div id="progress-bar-fill" class="progress-bar-fill"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<button id="playToggle" class="player-toggle" type="button">Play</button>
+<audio id="audioPlayer" preload="auto" src="{{ project.audio_url }}"></audio>
+<script id="project" type="application/json">{{ project|tojson }}</script>
+<script src="{{ url_for('static', filename='main.js') }}"></script>
+</body></html>
